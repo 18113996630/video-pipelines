@@ -1,0 +1,85 @@
+actor = "owner"
+
+[paths]
+data_dir = "data"
+assets_dir = "assets"
+prompts_dir = "prompts"
+templates_dir = "templates"
+schemas_dir = "schemas"
+
+[output]
+width = 1080
+height = 1920
+fps = 30
+target_duration_s = 30.0
+min_duration_s = 15.0
+max_duration_s = 45.0
+video_codec = "libx264"
+audio_codec = "aac"
+crf_preview = 28
+crf_final = 20
+bitrate_target_mbps = 8.0
+max_file_mb = 100.0
+
+[generation]
+creative_options_n = 3
+candidates_k = 2
+shot_min_s = 2.0
+shot_max_s = 4.0
+hook_max_s = 3.0
+duration_tolerance_pct = 10.0
+
+[retry]
+max_attempts = 3
+backoff_base_s = 1.0
+llm_timeout_s = 120.0
+video_timeout_s = 600.0
+tts_timeout_s = 60.0
+
+[providers]
+llm = "mock"
+video_gen = "mock"
+tts = "mock"
+vlm = "mock"
+asr = "mock"
+ocr = "mock"
+
+[providers.agy_cli]
+model = "claude-sonnet-4-6"
+binary = "agy"
+
+[pipeline]
+stages = ["S0", "S1", "S2", "S3", "S4", "S5", "S6", "S7", "S8"]
+
+[logging]
+level = "INFO"
+
+[ffmpeg]
+binary = "auto"
+probe_binary = "auto"
+
+[pricing.models."mock-llm"]
+input_cny_per_mtok = 0.0
+output_cny_per_mtok = 0.0
+cache_read_cny_per_mtok = 0.0
+
+[pricing.models."mock-video"]
+per_second_cny = 0.0
+
+[pricing.models."mock-tts"]
+per_second_cny = 0.0
+
+[pricing.models."mock-vlm"]
+per_call_cny = 0.0
+
+[pricing.models."mock-asr"]
+per_second_cny = 0.0
+
+[pricing.models."mock-ocr"]
+per_call_cny = 0.0
+
+[pricing.models."claude-sonnet-4-6"]
+input_cny_per_mtok = 21.6
+output_cny_per_mtok = 108.0
+cache_read_cny_per_mtok = 2.16
+thinking_cny_per_mtok = 108.0

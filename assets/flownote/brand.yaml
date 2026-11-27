@@ -1,0 +1,21 @@
+logo_asset_ref: media_logo
+primary_color: "#2F6BFF"
+secondary_colors: ["#0B1220", "#F5F7FA"]
+font_family: Hiragino Sans GB
+subtitle_style:
+  font: Hiragino Sans GB
+  size: 64
+  color: "#FFFFFF"
+  outline_color: "#000000"
+  outline: 3
+  margin_v: 320
+  max_chars_per_line: 16
+cta_style:
+  bg: "#2F6BFF"
+  text_color: "#FFFFFF"
+  shape: rounded_rect
+safe_area:
+  top: 120
+  bottom: 320
+  left: 60
+  right: 60

@@ -1,0 +1,132 @@
+{
+  "$defs": {
+    "CtaStyle": {
+      "properties": {
+        "bg": {
+          "title": "Bg",
+          "type": "string"
+        },
+        "shape": {
+          "default": "rounded_rect",
+          "title": "Shape",
+          "type": "string"
+        },
+        "text_color": {
+          "title": "Text Color",
+          "type": "string"
+        }
+      },
+      "required": [
+        "bg",
+        "text_color"
+      ],
+      "title": "CtaStyle",
+      "type": "object"
+    },
+    "SafeArea": {
+      "properties": {
+        "bottom": {
+          "default": 320,
+          "title": "Bottom",
+          "type": "integer"
+        },
+        "left": {
+          "default": 60,
+          "title": "Left",
+          "type": "integer"
+        },
+        "right": {
+          "default": 60,
+          "title": "Right",
+          "type": "integer"
+        },
+        "top": {
+          "default": 120,
+          "title": "Top",
+          "type": "integer"
+        }
+      },
+      "title": "SafeArea",
+      "type": "object"
+    },
+    "SubtitleStyle": {
+      "properties": {
+        "color": {
+          "default": "#FFFFFF",
+          "title": "Color",
+          "type": "string"
+        },
+        "font": {
+          "default": "Hiragino Sans GB",
+          "title": "Font",
+          "type": "string"
+        },
+        "margin_v": {
+          "default": 320,
+          "title": "Margin V",
+          "type": "integer"
+        },
+        "max_chars_per_line": {
+          "default": 16,
+          "title": "Max Chars Per Line",
+          "type": "integer"
+        },
+        "outline": {
+          "default": 3,
+          "title": "Outline",
+          "type": "integer"
+        },
+        "outline_color": {
+          "default": "#000000",
+          "title": "Outline Color",
+          "type": "string"
+        },
+        "size": {
+          "default": 64,
+          "title": "Size",
+          "type": "integer"
+        }
+      },
+      "title": "SubtitleStyle",
+      "type": "object"
+    }
+  },
+  "properties": {
+    "cta_style": {
+      "$ref": "#/$defs/CtaStyle"
+    },
+    "font_family": {
+      "default": "Hiragino Sans GB",
+      "title": "Font Family",
+      "type": "string"
+    },
+    "logo_asset_ref": {
+      "title": "Logo Asset Ref",
+      "type": "string"
+    },
+    "primary_color": {
+      "title": "Primary Color",
+      "type": "string"
+    },
+    "safe_area": {
+      "$ref": "#/$defs/SafeArea"
+    },
+    "secondary_colors": {
+      "items": {
+        "type": "string"
+      },
+      "title": "Secondary Colors",
+      "type": "array"
+    },
+    "subtitle_style": {
+      "$ref": "#/$defs/SubtitleStyle"
+    }
+  },
+  "required": [
+    "logo_asset_ref",
+    "primary_color",
+    "cta_style"
+  ],
+  "title": "BrandKit",
+  "type": "object"
+}

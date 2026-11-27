@@ -1,0 +1,75 @@
+{
+  "$defs": {
+    "SellingPoint": {
+      "properties": {
+        "claimable": {
+          "default": true,
+          "title": "Claimable",
+          "type": "boolean"
+        },
+        "description": {
+          "title": "Description",
+          "type": "string"
+        },
+        "evidence": {
+          "minLength": 1,
+          "title": "Evidence",
+          "type": "string"
+        },
+        "evidence_source": {
+          "title": "Evidence Source",
+          "type": "string"
+        },
+        "forbidden_phrases": {
+          "items": {
+            "type": "string"
+          },
+          "title": "Forbidden Phrases",
+          "type": "array"
+        },
+        "id": {
+          "title": "Id",
+          "type": "string"
+        }
+      },
+      "required": [
+        "id",
+        "description",
+        "evidence",
+        "evidence_source"
+      ],
+      "title": "SellingPoint",
+      "type": "object"
+    }
+  },
+  "properties": {
+    "audience_desc": {
+      "title": "Audience Desc",
+      "type": "string"
+    },
+    "name": {
+      "title": "Name",
+      "type": "string"
+    },
+    "selling_points": {
+      "items": {
+        "$ref": "#/$defs/SellingPoint"
+      },
+      "minItems": 1,
+      "title": "Selling Points",
+      "type": "array"
+    },
+    "tagline": {
+      "title": "Tagline",
+      "type": "string"
+    }
+  },
+  "required": [
+    "name",
+    "tagline",
+    "audience_desc",
+    "selling_points"
+  ],
+  "title": "ProductProfile",
+  "type": "object"
+}

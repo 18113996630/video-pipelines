@@ -1,0 +1,34 @@
+name: FlowNote 流记
+tagline: 3 秒记下一条灵感，AI 帮你整理成笔记
+audience_desc: 18-30 岁大学生与年轻职场人，需要随时记录碎片信息
+selling_points:
+  - id: sp_quick_capture
+    description: 语音/文字 3 秒快速记录
+    evidence: "产品实测：冷启动到输入完成平均 2.8 秒（2026-10 内部测试，n=30）"
+    evidence_source: 2026-10 内部测试报告
+    claimable: true
+    forbidden_phrases: ["全网最快", "0 秒记录", "瞬间记录"]
+  - id: sp_ai_organize
+    description: AI 自动归类与摘要
+    evidence: "功能演示录屏 rec_ai_organize；内测摘要采纳率 82%（2026-09 内测报告）"
+    evidence_source: 2026-09 内测报告
+    claimable: true
+    forbidden_phrases: ["100% 准确", "完全替代人工整理"]
+  - id: sp_sync
+    description: iOS/Android/macOS 三端实时同步
+    evidence: "产品规格：三端同步，同步延迟中位数 1.2 秒（2026-10 测试）"
+    evidence_source: 产品规格 v2.3
+    claimable: true
+    forbidden_phrases: ["永不丢失", "绝对安全"]
+  - id: sp_free_trial
+    description: 新用户 7 天高级版试用
+    evidence: "活动页 activity_2026q4：2026-12-31 前注册享 7 天高级版试用"
+    evidence_source: 2026Q4 运营活动页
+    claimable: true
+    forbidden_phrases: ["永久免费", "无条件免费"]
+  - id: sp_user_count
+    description: 注册用户 500 万
+    evidence: 暂无公开可验证数据
+    evidence_source: 无
+    claimable: false
+    forbidden_phrases: ["千万用户", "全国第一"]

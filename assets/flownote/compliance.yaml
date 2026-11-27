@@ -1,0 +1,20 @@
+banned_words: [最先进, 国家级, 第一品牌, 根治, 稳赚, 顶级]
+exaggeration_words: ["100%", 绝对, 永不, 秒杀一切, 宇宙级]
+category_rules:
+  - 效率工具类不得宣称数据永不丢失或绝对安全
+  - 限时活动必须写明截止时间与条件
+platform_profiles:
+  douyin:
+    ai_label_visible: false
+    ai_label_metadata: true
+    max_duration_s: 60
+    min_duration_s: 5
+    aspect_ratio: "9:16"
+    max_file_mb: 100
+  shipinhao:
+    ai_label_visible: false
+    ai_label_metadata: true
+    max_duration_s: 60
+    min_duration_s: 5
+    aspect_ratio: "9:16"
+    max_file_mb: 100

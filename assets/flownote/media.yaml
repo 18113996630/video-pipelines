@@ -1,0 +1,42 @@
+media:
+  - id: media_logo
+    kind: image
+    file_ref: files/logo.png
+    tags: [品牌, logo]
+    license_status: owned
+  - id: rec_quick_capture
+    kind: recording
+    file_ref: files/rec_quick_capture.mp4
+    tags: [快速记录, 语音输入]
+    duration_s: 8.0
+    resolution: 1080x1920
+    license_status: owned
+    authorization_note: 示例占位录屏，投放前必须替换为真实录屏
+  - id: rec_ai_organize
+    kind: recording
+    file_ref: files/rec_ai_organize.mp4
+    tags: [AI整理, 摘要]
+    duration_s: 10.0
+    resolution: 1080x1920
+    license_status: owned
+    authorization_note: 示例占位录屏，投放前必须替换为真实录屏
+  - id: rec_sync
+    kind: recording
+    file_ref: files/rec_sync.mp4
+    tags: [多端同步]
+    duration_s: 6.0
+    resolution: 1080x1920
+    license_status: owned
+    authorization_note: 示例占位录屏，投放前必须替换为真实录屏
+  - id: bgm_upbeat
+    kind: audio_bgm
+    file_ref: files/bgm_upbeat.m4a
+    tags: [轻快, 电子]
+    duration_s: 30.0
+    license_status: cc0
+    authorization_note: 示例占位音频（正弦波混音），投放前替换为已授权 BGM
+  - id: frame_phone
+    kind: frame_overlay
+    file_ref: files/phone_frame.png
+    tags: [手机框]
+    license_status: owned

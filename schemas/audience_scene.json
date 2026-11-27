@@ -1,0 +1,80 @@
+{
+  "$defs": {
+    "Scene": {
+      "properties": {
+        "desc": {
+          "title": "Desc",
+          "type": "string"
+        },
+        "id": {
+          "title": "Id",
+          "type": "string"
+        },
+        "place": {
+          "anyOf": [
+            {
+              "type": "string"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": null,
+          "title": "Place"
+        },
+        "time": {
+          "anyOf": [
+            {
+              "type": "string"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": null,
+          "title": "Time"
+        }
+      },
+      "required": [
+        "id",
+        "desc"
+      ],
+      "title": "Scene",
+      "type": "object"
+    }
+  },
+  "properties": {
+    "id": {
+      "title": "Id",
+      "type": "string"
+    },
+    "pains": {
+      "items": {
+        "type": "string"
+      },
+      "minItems": 1,
+      "title": "Pains",
+      "type": "array"
+    },
+    "persona": {
+      "title": "Persona",
+      "type": "string"
+    },
+    "scenes": {
+      "items": {
+        "$ref": "#/$defs/Scene"
+      },
+      "minItems": 1,
+      "title": "Scenes",
+      "type": "array"
+    }
+  },
+  "required": [
+    "id",
+    "persona",
+    "pains",
+    "scenes"
+  ],
+  "title": "AudienceScene",
+  "type": "object"
+}

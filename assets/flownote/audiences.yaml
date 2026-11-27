@@ -1,0 +1,25 @@
+audiences:
+  - id: audience_students
+    persona: 大学生，课堂笔记多，手机重度用户
+    pains: [灵感转瞬即逝, 笔记杂乱难找, 课后没时间整理]
+    scenes:
+      - id: scene_classroom
+        desc: 课堂上突然想到一个点子，需要快速记下不打断听课
+        time: 白天
+        place: 教室
+      - id: scene_review
+        desc: 期末复习想快速找到一学期零散笔记里的重点
+        time: 晚上
+        place: 宿舍
+  - id: audience_office
+    persona: 年轻职场人，会议多，通勤时间碎片化
+    pains: [会议纪要记不全, 跨设备文件混乱, 通勤想法到工位就忘]
+    scenes:
+      - id: scene_commute
+        desc: 地铁上想到方案灵感，单手快速记录
+        time: 早高峰
+        place: 地铁
+      - id: scene_meeting
+        desc: 会议中快速记录要点，会后自动整理
+        time: 工作时间
+        place: 会议室

@@ -1,0 +1,13 @@
+reviews:
+  - id: rev_001
+    text: 上课随手记灵感，下课 AI 已经帮我分好类，复习效率翻倍。
+    author_alias: 学生用户A
+    rating: 5
+    authorization_status: authorized
+    source: 2026-09 应用内调研（已获授权）
+  - id: rev_002
+    text: 手机和电脑同步很快，地铁上记的东西到工位就能接着整理。
+    author_alias: 职场用户B
+    rating: 4
+    authorization_status: anonymized
+    source: 应用商店评论（已匿名化）

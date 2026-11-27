@@ -1,0 +1,85 @@
+{
+  "properties": {
+    "authorization_note": {
+      "anyOf": [
+        {
+          "type": "string"
+        },
+        {
+          "type": "null"
+        }
+      ],
+      "default": null,
+      "title": "Authorization Note"
+    },
+    "duration_s": {
+      "anyOf": [
+        {
+          "type": "number"
+        },
+        {
+          "type": "null"
+        }
+      ],
+      "default": null,
+      "title": "Duration S"
+    },
+    "file_ref": {
+      "title": "File Ref",
+      "type": "string"
+    },
+    "id": {
+      "title": "Id",
+      "type": "string"
+    },
+    "kind": {
+      "enum": [
+        "recording",
+        "screenshot",
+        "image",
+        "audio_bgm",
+        "audio_sfx",
+        "frame_overlay"
+      ],
+      "title": "Kind",
+      "type": "string"
+    },
+    "license_status": {
+      "enum": [
+        "owned",
+        "licensed",
+        "cc0",
+        "unknown"
+      ],
+      "title": "License Status",
+      "type": "string"
+    },
+    "resolution": {
+      "anyOf": [
+        {
+          "type": "string"
+        },
+        {
+          "type": "null"
+        }
+      ],
+      "default": null,
+      "title": "Resolution"
+    },
+    "tags": {
+      "items": {
+        "type": "string"
+      },
+      "title": "Tags",
+      "type": "array"
+    }
+  },
+  "required": [
+    "id",
+    "kind",
+    "file_ref",
+    "license_status"
+  ],
+  "title": "MediaAsset",
+  "type": "object"
+}

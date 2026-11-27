@@ -1,0 +1,206 @@
+{
+  "$defs": {
+    "Cta": {
+      "properties": {
+        "duration_s": {
+          "exclusiveMinimum": 0,
+          "title": "Duration S",
+          "type": "number"
+        },
+        "lines": {
+          "items": {
+            "type": "string"
+          },
+          "minItems": 1,
+          "title": "Lines",
+          "type": "array"
+        },
+        "source_ref": {
+          "anyOf": [
+            {
+              "$ref": "#/$defs/SourceRef"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": null
+        },
+        "style_ref": {
+          "anyOf": [
+            {
+              "type": "string"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": null,
+          "title": "Style Ref"
+        },
+        "subtitle": {
+          "title": "Subtitle",
+          "type": "string"
+        }
+      },
+      "required": [
+        "lines",
+        "subtitle",
+        "duration_s"
+      ],
+      "title": "Cta",
+      "type": "object"
+    },
+    "Hook": {
+      "properties": {
+        "duration_s": {
+          "exclusiveMinimum": 0,
+          "maximum": 3.0,
+          "title": "Duration S",
+          "type": "number"
+        },
+        "lines": {
+          "items": {
+            "type": "string"
+          },
+          "minItems": 1,
+          "title": "Lines",
+          "type": "array"
+        },
+        "source_ref": {
+          "anyOf": [
+            {
+              "$ref": "#/$defs/SourceRef"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": null
+        },
+        "subtitle": {
+          "title": "Subtitle",
+          "type": "string"
+        }
+      },
+      "required": [
+        "lines",
+        "subtitle",
+        "duration_s"
+      ],
+      "title": "Hook",
+      "type": "object"
+    },
+    "ScriptSegment": {
+      "properties": {
+        "duration_s": {
+          "exclusiveMinimum": 0,
+          "title": "Duration S",
+          "type": "number"
+        },
+        "idx": {
+          "minimum": 0,
+          "title": "Idx",
+          "type": "integer"
+        },
+        "lines": {
+          "items": {
+            "type": "string"
+          },
+          "minItems": 1,
+          "title": "Lines",
+          "type": "array"
+        },
+        "selling_point_ref": {
+          "anyOf": [
+            {
+              "type": "string"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": null,
+          "title": "Selling Point Ref"
+        },
+        "source_ref": {
+          "items": {
+            "$ref": "#/$defs/SourceRef"
+          },
+          "title": "Source Ref",
+          "type": "array"
+        },
+        "subtitle": {
+          "title": "Subtitle",
+          "type": "string"
+        },
+        "visual_hint": {
+          "default": "",
+          "title": "Visual Hint",
+          "type": "string"
+        }
+      },
+      "required": [
+        "idx",
+        "lines",
+        "subtitle",
+        "duration_s"
+      ],
+      "title": "ScriptSegment",
+      "type": "object"
+    },
+    "SourceRef": {
+      "properties": {
+        "asset_id": {
+          "title": "Asset Id",
+          "type": "string"
+        },
+        "asset_version": {
+          "minimum": 1,
+          "title": "Asset Version",
+          "type": "integer"
+        },
+        "field": {
+          "title": "Field",
+          "type": "string"
+        }
+      },
+      "required": [
+        "asset_id",
+        "asset_version",
+        "field"
+      ],
+      "title": "SourceRef",
+      "type": "object"
+    }
+  },
+  "properties": {
+    "cta": {
+      "$ref": "#/$defs/Cta"
+    },
+    "hook": {
+      "$ref": "#/$defs/Hook"
+    },
+    "segments": {
+      "items": {
+        "$ref": "#/$defs/ScriptSegment"
+      },
+      "minItems": 1,
+      "title": "Segments",
+      "type": "array"
+    },
+    "total_duration_s": {
+      "exclusiveMinimum": 0,
+      "title": "Total Duration S",
+      "type": "number"
+    }
+  },
+  "required": [
+    "hook",
+    "segments",
+    "cta",
+    "total_duration_s"
+  ],
+  "title": "Script",
+  "type": "object"
+}

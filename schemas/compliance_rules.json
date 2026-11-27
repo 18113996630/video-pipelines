@@ -1,0 +1,72 @@
+{
+  "$defs": {
+    "PlatformProfile": {
+      "properties": {
+        "ai_label_metadata": {
+          "default": true,
+          "title": "Ai Label Metadata",
+          "type": "boolean"
+        },
+        "ai_label_visible": {
+          "default": false,
+          "title": "Ai Label Visible",
+          "type": "boolean"
+        },
+        "aspect_ratio": {
+          "default": "9:16",
+          "title": "Aspect Ratio",
+          "type": "string"
+        },
+        "max_duration_s": {
+          "default": 60.0,
+          "title": "Max Duration S",
+          "type": "number"
+        },
+        "max_file_mb": {
+          "default": 100.0,
+          "title": "Max File Mb",
+          "type": "number"
+        },
+        "min_duration_s": {
+          "default": 5.0,
+          "title": "Min Duration S",
+          "type": "number"
+        }
+      },
+      "title": "PlatformProfile",
+      "type": "object"
+    }
+  },
+  "properties": {
+    "banned_words": {
+      "items": {
+        "type": "string"
+      },
+      "title": "Banned Words",
+      "type": "array"
+    },
+    "category_rules": {
+      "items": {
+        "type": "string"
+      },
+      "title": "Category Rules",
+      "type": "array"
+    },
+    "exaggeration_words": {
+      "items": {
+        "type": "string"
+      },
+      "title": "Exaggeration Words",
+      "type": "array"
+    },
+    "platform_profiles": {
+      "additionalProperties": {
+        "$ref": "#/$defs/PlatformProfile"
+      },
+      "title": "Platform Profiles",
+      "type": "object"
+    }
+  },
+  "title": "ComplianceRules",
+  "type": "object"
+}

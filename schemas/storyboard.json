@@ -1,0 +1,185 @@
+{
+  "$defs": {
+    "Shot": {
+      "properties": {
+        "asset_id": {
+          "anyOf": [
+            {
+              "type": "string"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": null,
+          "title": "Asset Id"
+        },
+        "audio": {
+          "$ref": "#/$defs/ShotAudio"
+        },
+        "description": {
+          "title": "Description",
+          "type": "string"
+        },
+        "duration_s": {
+          "exclusiveMinimum": 0,
+          "title": "Duration S",
+          "type": "number"
+        },
+        "gen_prompt": {
+          "anyOf": [
+            {
+              "type": "string"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": null,
+          "title": "Gen Prompt"
+        },
+        "id": {
+          "title": "Id",
+          "type": "string"
+        },
+        "order": {
+          "minimum": 0,
+          "title": "Order",
+          "type": "integer"
+        },
+        "shot_type": {
+          "title": "Shot Type",
+          "type": "string"
+        },
+        "source_span": {
+          "anyOf": [
+            {
+              "$ref": "#/$defs/SourceSpan"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": null
+        },
+        "source_type": {
+          "enum": [
+            "real_recording",
+            "ai_generated",
+            "template",
+            "stock"
+          ],
+          "title": "Source Type",
+          "type": "string"
+        },
+        "subtitle_segment_idx": {
+          "minimum": 0,
+          "title": "Subtitle Segment Idx",
+          "type": "integer"
+        },
+        "transition": {
+          "default": "cut",
+          "enum": [
+            "cut",
+            "crossfade",
+            "slide"
+          ],
+          "title": "Transition",
+          "type": "string"
+        },
+        "ui_visible": {
+          "title": "Ui Visible",
+          "type": "boolean"
+        }
+      },
+      "required": [
+        "id",
+        "order",
+        "duration_s",
+        "description",
+        "shot_type",
+        "source_type",
+        "ui_visible",
+        "subtitle_segment_idx"
+      ],
+      "title": "Shot",
+      "type": "object"
+    },
+    "ShotAudio": {
+      "properties": {
+        "sfx_ref": {
+          "anyOf": [
+            {
+              "type": "string"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": null,
+          "title": "Sfx Ref"
+        },
+        "voiceover": {
+          "default": true,
+          "title": "Voiceover",
+          "type": "boolean"
+        }
+      },
+      "title": "ShotAudio",
+      "type": "object"
+    },
+    "SourceSpan": {
+      "properties": {
+        "end_s": {
+          "exclusiveMinimum": 0,
+          "title": "End S",
+          "type": "number"
+        },
+        "speed": {
+          "default": 1.0,
+          "exclusiveMinimum": 0,
+          "title": "Speed",
+          "type": "number"
+        },
+        "start_s": {
+          "minimum": 0,
+          "title": "Start S",
+          "type": "number"
+        }
+      },
+      "required": [
+        "start_s",
+        "end_s"
+      ],
+      "title": "SourceSpan",
+      "type": "object"
+    }
+  },
+  "properties": {
+    "bgm_ref": {
+      "anyOf": [
+        {
+          "type": "string"
+        },
+        {
+          "type": "null"
+        }
+      ],
+      "default": null,
+      "title": "Bgm Ref"
+    },
+    "shots": {
+      "items": {
+        "$ref": "#/$defs/Shot"
+      },
+      "minItems": 1,
+      "title": "Shots",
+      "type": "array"
+    }
+  },
+  "required": [
+    "shots"
+  ],
+  "title": "Storyboard",
+  "type": "object"
+}

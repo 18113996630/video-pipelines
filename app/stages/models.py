@@ -1,0 +1,147 @@
+from __future__ import annotations
+
+from typing import Literal
+
+from pydantic import BaseModel, Field, model_validator
+
+from app.assetlib.models import (
+    AudienceScene,
+    BrandKit,
+    ComplianceRules,
+    MediaAsset,
+    ProductProfile,
+    UserReview,
+)
+
+
+class SourceRef(BaseModel):
+    asset_id: str
+    asset_version: int = Field(ge=1)
+    field: str
+
+
+class Hook(BaseModel):
+    lines: list[str] = Field(min_length=1)
+    subtitle: str
+    duration_s: float = Field(gt=0, le=3.0)
+    source_ref: SourceRef | None = None
+
+
+class ScriptSegment(BaseModel):
+    idx: int = Field(ge=0)
+    lines: list[str] = Field(min_length=1)
+    subtitle: str
+    duration_s: float = Field(gt=0)
+    selling_point_ref: str | None = None
+    source_ref: list[SourceRef] = Field(default_factory=list)
+    visual_hint: str = ""
+
+
+class Cta(BaseModel):
+    lines: list[str] = Field(min_length=1)
+    subtitle: str
+    duration_s: float = Field(gt=0)
+    style_ref: str | None = None
+    source_ref: SourceRef | None = None
+
+
+class Script(BaseModel):
+    hook: Hook
+    segments: list[ScriptSegment] = Field(min_length=1)
+    cta: Cta
+    total_duration_s: float = Field(gt=0)
+
+    @model_validator(mode="after")
+    def durations_and_index_consistent(self) -> Script:
+        expected = self.hook.duration_s + sum(segment.duration_s for segment in self.segments) + self.cta.duration_s
+        if abs(expected - self.total_duration_s) > 0.01:
+            raise ValueError(
+                f"total_duration_s {self.total_duration_s} != hook+segments+cta {expected:.3f}"
+            )
+        for position, segment in enumerate(self.segments):
+            if segment.idx != position:
+                raise ValueError(f"segment idx must be contiguous from 0; got {segment.idx} at position {position}")
+        return self
+
+
+class SourceSpan(BaseModel):
+    start_s: float = Field(ge=0)
+    end_s: float = Field(gt=0)
+    speed: float = Field(gt=0, default=1.0)
+
+    @model_validator(mode="after")
+    def span_ordered(self) -> SourceSpan:
+        if self.end_s <= self.start_s:
+            raise ValueError("source_span end_s must be greater than start_s")
+        return self
+
+
+class ShotAudio(BaseModel):
+    voiceover: bool = True
+    sfx_ref: str | None = None
+
+
+SourceType = Literal["real_recording", "ai_generated", "template", "stock"]
+
+
+class Shot(BaseModel):
+    id: str
+    order: int = Field(ge=0)
+    duration_s: float = Field(gt=0)
+    description: str
+    shot_type: str
+    source_type: SourceType
+    ui_visible: bool
+    asset_id: str | None = None
+    source_span: SourceSpan | None = None
+    gen_prompt: str | None = None
+    transition: Literal["cut", "crossfade", "slide"] = "cut"
+    subtitle_segment_idx: int = Field(ge=0)
+    audio: ShotAudio = Field(default_factory=ShotAudio)
+
+    @model_validator(mode="after")
+    def source_constraints(self) -> Shot:
+        if self.ui_visible and self.source_type not in {"real_recording", "template"}:
+            raise ValueError("ui_visible=true requires source_type real_recording or template")
+        if self.source_type == "ai_generated":
+            if self.ui_visible:
+                raise ValueError("ai_generated shots must have ui_visible=false")
+            if not self.gen_prompt or not self.gen_prompt.strip():
+                raise ValueError("ai_generated shots require gen_prompt")
+        if self.source_type in {"real_recording", "stock"} and not self.asset_id:
+            raise ValueError(f"{self.source_type} shots require asset_id")
+        return self
+
+
+class Storyboard(BaseModel):
+    shots: list[Shot] = Field(min_length=1)
+    bgm_ref: str | None = None
+
+    @model_validator(mode="after")
+    def order_and_segment_coverage(self) -> Storyboard:
+        previous_segment = -1
+        for position, shot in enumerate(self.shots):
+            if shot.order != position:
+                raise ValueError(f"shot order must be contiguous from 0; got {shot.order} at position {position}")
+            if shot.subtitle_segment_idx < previous_segment:
+                raise ValueError("subtitle_segment_idx must be non-decreasing in shot order")
+            previous_segment = shot.subtitle_segment_idx
+        covered = {shot.subtitle_segment_idx for shot in self.shots}
+        if covered != set(range(max(covered) + 1)):
+            raise ValueError("every script segment index in range must be covered by at least one shot")
+        ids = [shot.id for shot in self.shots]
+        if len(ids) != len(set(ids)):
+            raise ValueError("duplicate shot ids")
+        return self
+
+
+EXPORT_MODELS: dict[str, type[BaseModel]] = {
+    "script": Script,
+    "storyboard": Storyboard,
+    "product_profile": ProductProfile,
+    "brand_kit": BrandKit,
+    "media_asset": MediaAsset,
+    "user_review": UserReview,
+    "audience_scene": AudienceScene,
+    "compliance_rules": ComplianceRules,
+}

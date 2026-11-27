@@ -1,0 +1,52 @@
+{
+  "properties": {
+    "author_alias": {
+      "title": "Author Alias",
+      "type": "string"
+    },
+    "authorization_status": {
+      "enum": [
+        "authorized",
+        "anonymized",
+        "none"
+      ],
+      "title": "Authorization Status",
+      "type": "string"
+    },
+    "id": {
+      "title": "Id",
+      "type": "string"
+    },
+    "rating": {
+      "anyOf": [
+        {
+          "maximum": 5,
+          "minimum": 1,
+          "type": "integer"
+        },
+        {
+          "type": "null"
+        }
+      ],
+      "default": null,
+      "title": "Rating"
+    },
+    "source": {
+      "title": "Source",
+      "type": "string"
+    },
+    "text": {
+      "title": "Text",
+      "type": "string"
+    }
+  },
+  "required": [
+    "id",
+    "text",
+    "author_alias",
+    "authorization_status",
+    "source"
+  ],
+  "title": "UserReview",
+  "type": "object"
+}
