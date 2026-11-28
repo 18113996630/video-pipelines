@@ -14,7 +14,7 @@ from app.core.state_machine import (
     validate_transition,
 )
 from app.stages.registry import StageRegistry
-from app.storage.artifact_store import ArtifactStore
+from app.storage.artifact_store import ArtifactStore, ParentRef
 from app.storage.db import Database
 from app.storage.repositories import ReviewRepo, StageRunRepo
 
@@ -25,6 +25,7 @@ class ReviewResult:
     stage_run_id: str
     new_status: StageStatus
     new_version: int | None = None
+    new_stage_run_id: str | None = None
 
 
 class ReviewService:
@@ -68,17 +69,17 @@ class ReviewService:
         return bool(artifacts) and all(int(a["active_version"]) > 0 for a in artifacts)
 
     def approve(self, stage_run_id: str, note: str = "") -> ReviewResult:
-        sr = self._sr_repo.get(stage_run_id)
-        has_active = self._has_active_version(sr)
-
-        validate_transition(
-            sr["status"],
-            StageStatus.APPROVED,
-            "approve",
-            TransitionContext(has_active_version=has_active),
-        )
-
         with self._db.transaction():
+            sr = self._sr_repo.get(stage_run_id)
+            has_active = self._has_active_version(sr)
+
+            validate_transition(
+                sr["status"],
+                StageStatus.APPROVED,
+                "approve",
+                TransitionContext(has_active_version=has_active),
+            )
+
             self._sr_repo.update_status(stage_run_id, StageStatus.APPROVED.value, finished=True)
             self._review_repo.create(
                 stage_run_id=stage_run_id,
@@ -95,11 +96,11 @@ class ReviewService:
                 payload={"note": note} if note else {},
             )
 
-        return ReviewResult(
-            success=True,
-            stage_run_id=stage_run_id,
-            new_status=StageStatus.APPROVED,
-        )
+            return ReviewResult(
+                success=True,
+                stage_run_id=stage_run_id,
+                new_status=StageStatus.APPROVED,
+            )
 
     def reject(
         self,
@@ -108,84 +109,86 @@ class ReviewService:
         reason_code: RejectReasonCode | str,
         reason_text: str,
     ) -> ReviewResult:
-        sr = self._sr_repo.get(stage_run_id)
-        current_stage_key = sr["stage_key"]
+        with self._db.transaction():
+            sr = self._sr_repo.get(stage_run_id)
+            current_stage_key = sr["stage_key"]
 
-        try:
-            current_def = StageRegistry.get(current_stage_key)
-            target_def = StageRegistry.get(rollback_to)
-        except NotFoundError as err:
-            raise IllegalTransitionError(
-                f"Invalid stage key for rollback: {err}",
-                current=sr["status"],
-                target=StageStatus.REJECTED.value,
-                trigger="reject",
-            ) from err
+            try:
+                current_def = StageRegistry.get(current_stage_key)
+                target_def = StageRegistry.get(rollback_to)
+            except NotFoundError as err:
+                raise IllegalTransitionError(
+                    f"Invalid stage key for rollback: {err}",
+                    current=sr["status"],
+                    target=StageStatus.REJECTED.value,
+                    trigger="reject",
+                ) from err
 
-        if target_def.order > current_def.order:
-            raise IllegalTransitionError(
-                f"Cannot rollback to downstream stage '{rollback_to}' (order {target_def.order} > {current_def.order})",
-                current=sr["status"],
-                target=StageStatus.REJECTED.value,
-                trigger="reject",
+            if target_def.order >= current_def.order:
+                raise IllegalTransitionError(
+                    f"Cannot rollback to stage '{rollback_to}' (order {target_def.order} >= {current_def.order})",
+                    current=sr["status"],
+                    target=StageStatus.REJECTED.value,
+                    trigger="reject",
+                )
+
+            validate_transition(
+                sr["status"],
+                StageStatus.REJECTED,
+                "reject",
+                TransitionContext(rollback_to=rollback_to, reason_code=reason_code),
             )
 
-        validate_transition(
-            sr["status"],
-            StageStatus.REJECTED,
-            "reject",
-            TransitionContext(rollback_to=rollback_to, reason_code=reason_code),
-        )
+            code_val = (
+                reason_code.value
+                if isinstance(reason_code, RejectReasonCode)
+                else str(reason_code)
+            )
 
-        code_val = (
-            reason_code.value
-            if isinstance(reason_code, RejectReasonCode)
-            else str(reason_code)
-        )
+            self._sr_repo.update_status(
+                stage_run_id,
+                StageStatus.REJECTED.value,
+                error=reason_text,
+                finished=True,
+            )
+            self._review_repo.create(
+                stage_run_id=stage_run_id,
+                actor=self._actor,
+                action="reject",
+                rollback_to=rollback_to,
+                reason_code=code_val,
+                reason_text=reason_text,
+            )
+            self._event_recorder.record(
+                EventType.STAGE_REJECTED,
+                run_id=sr["run_id"],
+                stage_run_id=stage_run_id,
+                trace_id=sr["trace_id"],
+                actor=self._actor,
+                payload={
+                    "rollback_to": rollback_to,
+                    "reason_code": code_val,
+                    "reason_text": reason_text,
+                },
+            )
+            self._lineage.cascade_stale(
+                sr["run_id"],
+                source_stage_key=rollback_to,
+                actor=self._actor,
+            )
+            new_sr_id, _ = self._sr_repo.create_next_attempt(
+                sr["run_id"],
+                rollback_to,
+                sr["trace_id"],
+                feedback_text=reason_text,
+            )
 
-        self._sr_repo.update_status(
-            stage_run_id,
-            StageStatus.REJECTED.value,
-            error=reason_text,
-            finished=True,
-        )
-        self._review_repo.create(
-            stage_run_id=stage_run_id,
-            actor=self._actor,
-            action="reject",
-            rollback_to=rollback_to,
-            reason_code=code_val,
-            reason_text=reason_text,
-        )
-        self._event_recorder.record(
-            EventType.STAGE_REJECTED,
-            run_id=sr["run_id"],
-            stage_run_id=stage_run_id,
-            trace_id=sr["trace_id"],
-            actor=self._actor,
-            payload={
-                "rollback_to": rollback_to,
-                "reason_code": code_val,
-                "reason_text": reason_text,
-            },
-        )
-        self._lineage.cascade_stale(
-            sr["run_id"],
-            source_stage_key=rollback_to,
-            actor=self._actor,
-        )
-        self._sr_repo.create_next_attempt(
-            sr["run_id"],
-            rollback_to,
-            sr["trace_id"],
-            feedback_text=reason_text,
-        )
-
-        return ReviewResult(
-            success=True,
-            stage_run_id=stage_run_id,
-            new_status=StageStatus.REJECTED,
-        )
+            return ReviewResult(
+                success=True,
+                stage_run_id=stage_run_id,
+                new_status=StageStatus.REJECTED,
+                new_stage_run_id=new_sr_id,
+            )
 
     def edit(
         self,
@@ -205,124 +208,141 @@ class ReviewService:
         if not isinstance(payload, dict):
             raise StorageError(f"payload JSON must be a dict, got {type(payload).__name__}")
 
-        sr = self._sr_repo.get(stage_run_id)
-        run_id = sr["run_id"]
-        stage_key = sr["stage_key"]
+        with self._db.transaction():
+            sr = self._sr_repo.get(stage_run_id)
+            run_id = sr["run_id"]
+            stage_key = sr["stage_key"]
 
-        row = self._db.query_one(
-            "SELECT * FROM artifact WHERE run_id = ? AND stage_key = ? AND slot = ?",
-            (run_id, stage_key, slot),
-        )
-        if row is None:
-            raise NotFoundError(
-                f"artifact not found for run={run_id}, stage={stage_key}, slot={slot}"
+            row = self._db.query_one(
+                "SELECT * FROM artifact WHERE run_id = ? AND stage_key = ? AND slot = ?",
+                (run_id, stage_key, slot),
+            )
+            if row is None:
+                raise NotFoundError(
+                    f"artifact not found for run={run_id}, stage={stage_key}, slot={slot}"
+                )
+
+            artifact_id = row["id"]
+            old_version = int(row["active_version"])
+
+            validate_transition(
+                sr["status"],
+                StageStatus.AWAITING_REVIEW,
+                "edit",
             )
 
-        artifact_id = row["id"]
-        old_version = int(row["active_version"])
+            parent_rows = self._db.query(
+                "SELECT parent_type, parent_id, parent_version FROM lineage_edge WHERE child_artifact_id = ? AND child_version = ?",
+                (artifact_id, old_version),
+            )
+            direct_parents = [
+                ParentRef(
+                    parent_type=p["parent_type"],
+                    parent_id=p["parent_id"],
+                    parent_version=int(p["parent_version"]),
+                )
+                for p in parent_rows
+            ]
 
-        validate_transition(
-            sr["status"],
-            StageStatus.AWAITING_REVIEW,
-            "edit",
-        )
+            version_ref = self._store.add_json_version(
+                artifact_id=artifact_id,
+                payload=payload,
+                created_by_type="human",
+                created_by=self._actor,
+                stage_run_id=stage_run_id,
+                parents=direct_parents,
+            )
+            new_version = version_ref.version
 
-        version_ref = self._store.add_json_version(
-            artifact_id=artifact_id,
-            payload=payload,
-            created_by_type="human",
-            created_by=self._actor,
-            stage_run_id=stage_run_id,
-        )
-        new_version = version_ref.version
+            self._lineage.cascade_stale(
+                run_id,
+                source_stage_key=stage_key,
+                actor=self._actor,
+            )
+            self._sr_repo.update_status(
+                stage_run_id,
+                StageStatus.AWAITING_REVIEW.value,
+            )
+            self._review_repo.create(
+                stage_run_id=stage_run_id,
+                actor=self._actor,
+                action="edit",
+                artifact_id=artifact_id,
+                artifact_version=new_version,
+                before_ref=f"v{old_version}",
+                after_ref=f"v{new_version}",
+                note=note or None,
+            )
+            self._event_recorder.record(
+                EventType.STAGE_EDITED,
+                run_id=run_id,
+                stage_run_id=stage_run_id,
+                artifact_id=artifact_id,
+                trace_id=sr["trace_id"],
+                actor=self._actor,
+                payload={
+                    "slot": slot,
+                    "before_version": old_version,
+                    "after_version": new_version,
+                    "note": note,
+                },
+            )
 
-        self._lineage.cascade_stale(
-            run_id,
-            source_stage_key=stage_key,
-            actor=self._actor,
-        )
-        self._sr_repo.update_status(
-            stage_run_id,
-            StageStatus.AWAITING_REVIEW.value,
-        )
-        self._review_repo.create(
-            stage_run_id=stage_run_id,
-            actor=self._actor,
-            action="edit",
-            artifact_id=artifact_id,
-            artifact_version=new_version,
-            before_ref=f"v{old_version}",
-            after_ref=f"v{new_version}",
-            note=note or None,
-        )
-        self._event_recorder.record(
-            EventType.STAGE_EDITED,
-            run_id=run_id,
-            stage_run_id=stage_run_id,
-            artifact_id=artifact_id,
-            trace_id=sr["trace_id"],
-            actor=self._actor,
-            payload={
-                "slot": slot,
-                "before_version": old_version,
-                "after_version": new_version,
-                "note": note,
-            },
-        )
-
-        return ReviewResult(
-            success=True,
-            stage_run_id=stage_run_id,
-            new_status=StageStatus.AWAITING_REVIEW,
-            new_version=new_version,
-        )
+            return ReviewResult(
+                success=True,
+                stage_run_id=stage_run_id,
+                new_status=StageStatus.AWAITING_REVIEW,
+                new_version=new_version,
+            )
 
     def regenerate(self, stage_run_id: str, feedback_text: str) -> ReviewResult:
-        sr = self._sr_repo.get(stage_run_id)
-        stage_key = sr["stage_key"]
+        with self._db.transaction():
+            sr = self._sr_repo.get(stage_run_id)
+            stage_key = sr["stage_key"]
 
-        validate_transition(
-            sr["status"],
-            StageStatus.REJECTED,
-            "regenerate_requested",
-            TransitionContext(reason_code=RejectReasonCode.REGENERATE_REQUESTED),
-        )
+            validate_transition(
+                sr["status"],
+                StageStatus.REJECTED,
+                "regenerate_requested",
+                TransitionContext(reason_code=RejectReasonCode.REGENERATE_REQUESTED),
+            )
 
-        self._sr_repo.update_status(
-            stage_run_id,
-            StageStatus.REJECTED.value,
-            error=feedback_text,
-            finished=True,
-        )
-        self._review_repo.create(
-            stage_run_id=stage_run_id,
-            actor=self._actor,
-            action="regenerate",
-            reason_code=RejectReasonCode.REGENERATE_REQUESTED.value,
-            reason_text=feedback_text,
-        )
-        self._event_recorder.record(
-            EventType.STAGE_REGENERATE_REQUESTED,
-            run_id=sr["run_id"],
-            stage_run_id=stage_run_id,
-            trace_id=sr["trace_id"],
-            actor=self._actor,
-            payload={"feedback_text": feedback_text},
-        )
-        self._sr_repo.create_next_attempt(
-            sr["run_id"],
-            stage_key,
-            sr["trace_id"],
-            feedback_text=feedback_text,
-        )
-        self._lineage.cascade_stale(
-            sr["run_id"],
-            source_stage_key=stage_key,
-            actor=self._actor,
-        )
+            self._sr_repo.update_status(
+                stage_run_id,
+                StageStatus.REJECTED.value,
+                error=feedback_text,
+                finished=True,
+            )
+            self._review_repo.create(
+                stage_run_id=stage_run_id,
+                actor=self._actor,
+                action="regenerate",
+                reason_code=RejectReasonCode.REGENERATE_REQUESTED.value,
+                reason_text=feedback_text,
+            )
+            self._event_recorder.record(
+                EventType.STAGE_REGENERATE_REQUESTED,
+                run_id=sr["run_id"],
+                stage_run_id=stage_run_id,
+                trace_id=sr["trace_id"],
+                actor=self._actor,
+                payload={"feedback_text": feedback_text},
+            )
+            new_sr_id, _ = self._sr_repo.create_next_attempt(
+                sr["run_id"],
+                stage_key,
+                sr["trace_id"],
+                feedback_text=feedback_text,
+            )
+            self._lineage.cascade_stale(
+                sr["run_id"],
+                source_stage_key=stage_key,
+                actor=self._actor,
+            )
 
-        return ReviewResult(
-            success=True,
-            stage_run_id=stage_run_id,
-            new_status=StageStatus.PENDING,
-        )
+            return ReviewResult(
+                success=True,
+                stage_run_id=stage_run_id,
+                new_status=StageStatus.REJECTED,
+                new_stage_run_id=new_sr_id,
+            )

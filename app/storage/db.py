@@ -228,24 +228,48 @@ class Database:
     @contextmanager
     def transaction(self) -> Iterator[sqlite3.Connection]:
         with self._lock:
-            if self._tx_depth > 0:
-                raise StorageError("nested transactions are not supported")
+            depth = self._tx_depth
+            sp_name = f"sp_{depth}"
             try:
-                self._conn.execute("BEGIN IMMEDIATE")
+                if depth == 0:
+                    self._conn.execute("BEGIN IMMEDIATE")
+                else:
+                    self._conn.execute(f"SAVEPOINT {sp_name}")
             except sqlite3.Error as exc:
                 raise StorageError(str(exc)) from exc
-            self._tx_depth = 1
+
+            self._tx_depth += 1
             try:
                 yield self._conn
-                self._conn.commit()
+                try:
+                    if depth == 0:
+                        self._conn.commit()
+                    else:
+                        self._conn.execute(f"RELEASE SAVEPOINT {sp_name}")
+                except sqlite3.Error as exc:
+                    raise StorageError(str(exc)) from exc
             except sqlite3.Error as exc:
-                self._conn.rollback()
+                try:
+                    if depth == 0:
+                        self._conn.rollback()
+                    else:
+                        self._conn.execute(f"ROLLBACK TO SAVEPOINT {sp_name}")
+                        self._conn.execute(f"RELEASE SAVEPOINT {sp_name}")
+                except Exception:
+                    pass
                 raise StorageError(str(exc)) from exc
             except Exception:
-                self._conn.rollback()
+                try:
+                    if depth == 0:
+                        self._conn.rollback()
+                    else:
+                        self._conn.execute(f"ROLLBACK TO SAVEPOINT {sp_name}")
+                        self._conn.execute(f"RELEASE SAVEPOINT {sp_name}")
+                except Exception:
+                    pass
                 raise
             finally:
-                self._tx_depth = 0
+                self._tx_depth -= 1
 
     def migrate(self) -> int:
         with self._lock:

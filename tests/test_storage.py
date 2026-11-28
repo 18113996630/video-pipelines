@@ -144,11 +144,50 @@ def test_execute_inside_transaction_rolls_back(db: Database, project_id: str) ->
     assert db.query_one("SELECT * FROM project WHERE id='prj_tmp'") is None
 
 
-def test_nested_transaction_rejected(db: Database) -> None:
+def test_nested_transaction_with_savepoints(db: Database) -> None:
+    # 1. Successful nested transaction
     with db.transaction():
-        with pytest.raises(StorageError):
+        db.execute(
+            "INSERT INTO project(id, name, product_profile_ref, brand_kit_ref, created_at) VALUES ('p1', 'p1', 'r', 'r', 'now')"
+        )
+        with db.transaction():
+            db.execute(
+                "INSERT INTO project(id, name, product_profile_ref, brand_kit_ref, created_at) VALUES ('p2', 'p2', 'r', 'r', 'now')"
+            )
+    assert db.query_one("SELECT * FROM project WHERE id='p1'") is not None
+    assert db.query_one("SELECT * FROM project WHERE id='p2'") is not None
+
+    # 2. Inner transaction rollback rolls back only inner work when caught
+    with db.transaction():
+        db.execute(
+            "INSERT INTO project(id, name, product_profile_ref, brand_kit_ref, created_at) VALUES ('p3', 'p3', 'r', 'r', 'now')"
+        )
+        try:
             with db.transaction():
-                pass
+                db.execute(
+                    "INSERT INTO project(id, name, product_profile_ref, brand_kit_ref, created_at) VALUES ('p4', 'p4', 'r', 'r', 'now')"
+                )
+                raise RuntimeError("inner fail")
+        except RuntimeError:
+            pass
+    assert db.query_one("SELECT * FROM project WHERE id='p3'") is not None
+    assert db.query_one("SELECT * FROM project WHERE id='p4'") is None
+
+    # 3. Outer transaction rollback rolls back everything
+    try:
+        with db.transaction():
+            db.execute(
+                "INSERT INTO project(id, name, product_profile_ref, brand_kit_ref, created_at) VALUES ('p5', 'p5', 'r', 'r', 'now')"
+            )
+            with db.transaction():
+                db.execute(
+                    "INSERT INTO project(id, name, product_profile_ref, brand_kit_ref, created_at) VALUES ('p6', 'p6', 'r', 'r', 'now')"
+                )
+            raise RuntimeError("outer fail")
+    except RuntimeError:
+        pass
+    assert db.query_one("SELECT * FROM project WHERE id='p5'") is None
+    assert db.query_one("SELECT * FROM project WHERE id='p6'") is None
 
 
 def test_concurrent_add_version_across_connections(

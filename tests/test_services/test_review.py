@@ -2,6 +2,7 @@ from __future__ import annotations
 
 import json
 from pathlib import Path
+from unittest.mock import patch
 
 import pytest
 
@@ -40,6 +41,7 @@ def test_approve_success(
     assert res.stage_run_id == sr_id
     assert res.new_status == StageStatus.APPROVED
     assert res.new_version is None
+    assert res.new_stage_run_id is None
 
     sr = sr_repo.get(sr_id)
     assert sr["status"] == StageStatus.APPROVED.value
@@ -147,6 +149,7 @@ def test_reject_success(
     assert latest_s1["attempt"] == 2
     assert latest_s1["status"] == StageStatus.PENDING.value
     assert latest_s1["feedback_text"] == "Brand facts incorrect in angle"
+    assert res.new_stage_run_id == latest_s1["id"]
 
     # Downstream S3 should be cascaded to stale
     row_sr3 = sr_repo.get(sr3)
@@ -180,6 +183,16 @@ def test_reject_invalid_rollback_target(
     sr1 = sr_repo.create(run_id, "S1", 1)
     sr_repo.update_status(sr1, StageStatus.AWAITING_REVIEW.value)
 
+    # Cannot rollback to the same stage (order == order)
+    with pytest.raises(IllegalTransitionError) as exc_info:
+        review_svc.reject(
+            stage_run_id=sr1,
+            rollback_to="S1",
+            reason_code=RejectReasonCode.CREATIVE_WEAK,
+            reason_text="Same stage should use regenerate",
+        )
+    assert ">=" in str(exc_info.value)
+
     # Cannot rollback downstream (S1 -> S2)
     with pytest.raises(IllegalTransitionError) as exc_info:
         review_svc.reject(
@@ -188,7 +201,7 @@ def test_reject_invalid_rollback_target(
             reason_code=RejectReasonCode.CREATIVE_WEAK,
             reason_text="Try next stage?",
         )
-    assert "downstream" in str(exc_info.value).lower()
+    assert ">=" in str(exc_info.value)
 
     # Cannot rollback to unknown stage
     with pytest.raises(IllegalTransitionError) as exc_info:
@@ -259,6 +272,43 @@ def test_edit_from_awaiting_review(
     edit_events = [e for e in events if e["type"] == EventType.STAGE_EDITED]
     assert len(edit_events) == 1
     assert edit_events[0]["stage_run_id"] == sr1
+
+
+def test_edit_preserves_upstream_lineage(
+    db: Database, run_id: str, store: ArtifactStore, review_svc: ReviewService, tmp_path: Path
+) -> None:
+    sr_repo = StageRunRepo(db)
+
+    # S0 -> S1
+    art0 = store.create_artifact(run_id, "S0", "brief", "brief")
+    ref0 = store.add_json_version(art0, {"title": "brief v1"}, "system", "test")
+
+    art1 = store.create_artifact(run_id, "S1", "creative_angles", "creative")
+    store.add_json_version(
+        art1,
+        {"angles": ["original"]},
+        "system",
+        "test",
+        parents=[ParentRef("artifact", art0, ref0.version)],
+    )
+    sr1 = sr_repo.create(run_id, "S1", 1)
+    sr_repo.update_status(sr1, StageStatus.AWAITING_REVIEW.value)
+
+    new_file = tmp_path / "edited.json"
+    new_file.write_text(json.dumps({"angles": ["updated"]}), encoding="utf-8")
+
+    res = review_svc.edit(sr1, "creative_angles", new_file, note="preserve lineage")
+    assert res.new_version == 2
+
+    # Check that lineage_edge contains art1 v2 with parent art0 v1
+    edges = db.query(
+        "SELECT * FROM lineage_edge WHERE child_artifact_id = ? AND child_version = ?",
+        (art1, 2),
+    )
+    assert len(edges) == 1
+    assert edges[0]["parent_type"] == "artifact"
+    assert edges[0]["parent_id"] == art0
+    assert edges[0]["parent_version"] == ref0.version
 
 
 def test_edit_from_approved(
@@ -350,7 +400,7 @@ def test_regenerate_success(
 
     assert res.success is True
     assert res.stage_run_id == sr2
-    assert res.new_status == StageStatus.PENDING
+    assert res.new_status == StageStatus.REJECTED
     assert res.new_version is None
 
     # Current attempt (sr2) should be rejected with reason=regenerate_requested
@@ -365,6 +415,7 @@ def test_regenerate_success(
     assert latest_s2["attempt"] == 2
     assert latest_s2["status"] == StageStatus.PENDING.value
     assert latest_s2["feedback_text"] == "Make it more exciting and dramatic"
+    assert res.new_stage_run_id == latest_s2["id"]
 
     # Downstream S3 should be cascaded to stale
     row_sr3 = sr_repo.get(sr3)
@@ -397,3 +448,90 @@ def test_regenerate_fails_on_illegal_status(
 
     with pytest.raises(IllegalTransitionError):
         review_svc.regenerate(sr1, feedback_text="Regenerate already approved stage")
+
+
+def test_reject_rollback_on_failure(
+    db: Database, run_id: str, store: ArtifactStore, review_svc: ReviewService
+) -> None:
+    sr_repo = StageRunRepo(db)
+    review_repo = ReviewRepo(db)
+    event_repo = EventRepo(db)
+
+    art1 = store.create_artifact(run_id, "S1", "creative_angles", "creative")
+    store.add_json_version(art1, {"angle": 1}, "system", "test")
+    sr1 = sr_repo.create(run_id, "S1", 1)
+    sr_repo.update_status(sr1, StageStatus.APPROVED.value, finished=True)
+
+    art2 = store.create_artifact(run_id, "S2", "script", "script")
+    store.add_json_version(art2, {"script": "v1"}, "system", "test")
+    sr2 = sr_repo.create(run_id, "S2", 1)
+    sr_repo.update_status(sr2, StageStatus.AWAITING_REVIEW.value)
+
+    # Fail during create_next_attempt
+    with patch.object(sr_repo, "create_next_attempt", side_effect=RuntimeError("injected failure")):
+        review_svc._sr_repo = sr_repo
+        with pytest.raises(RuntimeError, match="injected failure"):
+            review_svc.reject(sr2, rollback_to="S1", reason_code=RejectReasonCode.FACT_ERROR, reason_text="bad")
+
+    # sr2 should NOT be rejected (remains awaiting_review)
+    assert sr_repo.get(sr2)["status"] == StageStatus.AWAITING_REVIEW.value
+    # No review record created
+    assert len(review_repo.list_for_stage_run(sr2)) == 0
+    # No STAGE_REJECTED event
+    events = event_repo.list_for_run(run_id)
+    assert not any(e["type"] == EventType.STAGE_REJECTED for e in events)
+    # S1 has no attempt 2
+    assert sr_repo.get_latest(run_id, "S1")["attempt"] == 1
+
+
+def test_edit_rollback_on_failure(
+    db: Database, run_id: str, store: ArtifactStore, review_svc: ReviewService, tmp_path: Path
+) -> None:
+    sr_repo = StageRunRepo(db)
+    review_repo = ReviewRepo(db)
+
+    art1 = store.create_artifact(run_id, "S1", "creative_angles", "creative")
+    store.add_json_version(art1, {"angles": ["original"]}, "system", "test")
+    sr1 = sr_repo.create(run_id, "S1", 1)
+    sr_repo.update_status(sr1, StageStatus.AWAITING_REVIEW.value)
+
+    new_file = tmp_path / "edit.json"
+    new_file.write_text(json.dumps({"angles": ["new"]}), encoding="utf-8")
+
+    # Fail during event_recorder.record
+    with patch.object(review_svc._event_recorder, "record", side_effect=RuntimeError("event record failure")):
+        with pytest.raises(RuntimeError, match="event record failure"):
+            review_svc.edit(sr1, "creative_angles", new_file, note="boom")
+
+    # DB state rolled back: active_version is still 1
+    art_row = store.get_artifact(art1)
+    assert art_row["active_version"] == 1
+    # Version 2 was not committed in artifact_version table
+    versions = store.list_versions(art1)
+    assert len(versions) == 1
+    # No review record created
+    assert len(review_repo.list_for_stage_run(sr1)) == 0
+
+
+def test_regenerate_rollback_on_failure(
+    db: Database, run_id: str, store: ArtifactStore, review_svc: ReviewService
+) -> None:
+    sr_repo = StageRunRepo(db)
+    review_repo = ReviewRepo(db)
+
+    art1 = store.create_artifact(run_id, "S1", "creative_angles", "creative")
+    store.add_json_version(art1, {"angle": 1}, "system", "test")
+    sr1 = sr_repo.create(run_id, "S1", 1)
+    sr_repo.update_status(sr1, StageStatus.AWAITING_REVIEW.value)
+
+    # Fail during cascade_stale
+    with patch.object(review_svc._lineage, "cascade_stale", side_effect=RuntimeError("cascade failure")):
+        with pytest.raises(RuntimeError, match="cascade failure"):
+            review_svc.regenerate(sr1, feedback_text="retry please")
+
+    # sr1 status remains awaiting_review
+    assert sr_repo.get(sr1)["status"] == StageStatus.AWAITING_REVIEW.value
+    # No attempt 2 created
+    assert sr_repo.get_latest(run_id, "S1")["attempt"] == 1
+    # No review record
+    assert len(review_repo.list_for_stage_run(sr1)) == 0
