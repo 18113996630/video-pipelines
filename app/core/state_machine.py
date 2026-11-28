@@ -185,6 +185,14 @@ TRANSITION_RULES: tuple[TransitionRule, ...] = (
         triggers=("edit", "rollback_version"),
         description="Artifact edited or active version rolled back",
     ),
+    # 9b. pending -> awaiting_review
+    TransitionRule(
+        rule_id=9,
+        from_status=StageStatus.PENDING,
+        to_status=StageStatus.AWAITING_REVIEW,
+        triggers=("edit",),
+        description="Pending stage artifact directly edited by reviewer",
+    ),
     # 10. approved -> awaiting_review
     TransitionRule(
         rule_id=10,

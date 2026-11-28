@@ -123,7 +123,7 @@ class PipelineOrchestrator:
                 trace_id=new_trace_id(),
             )
             latest = self._sr_repo.get(stage_run_id)
-        elif latest["status"] == StageStatus.STALE.value:
+        elif latest["status"] in (StageStatus.STALE.value, StageStatus.REJECTED.value):
             stage_run_id, _ = self._sr_repo.create_next_attempt(
                 run_id,
                 stage_key,
@@ -321,7 +321,11 @@ class PipelineOrchestrator:
             if status == StageStatus.SKIPPED.value and stage.optional:
                 continue
 
-            if status in (StageStatus.PENDING.value, StageStatus.STALE.value):
+            if status in (
+                StageStatus.PENDING.value,
+                StageStatus.STALE.value,
+                StageStatus.REJECTED.value,
+            ):
                 if not self._is_upstream_ready(run_id, stage):
                     break
                 try:
@@ -338,7 +342,6 @@ class PipelineOrchestrator:
             elif status in (
                 StageStatus.AWAITING_REVIEW.value,
                 StageStatus.FAILED.value,
-                StageStatus.REJECTED.value,
             ):
                 break
             else:

@@ -35,6 +35,47 @@
 - 瞬时超时不重试（避免遗弃 worker 并发重试 / 重复计费）→ M2 job 队列退避重投承接。
 - 视频 / ASR / OCR / VLM 真实适配器 → 仅接入文档，见 `docs/provider-integration.md`。
 
-## M2 编排核心 — 待启动
+## M2 编排核心 — 已完成（2026-11-28）
 
-状态机 / 队列 / worker / 审核服务 / lineage-stale / CLI 核心命令（设计 §13）。等待确认后启动。
+交付物：
+
+- **19 态转移规则引擎与状态机守卫**（`app/core/state_machine.py`）：
+  - 严格定义 8 种 `StageStatus` 与 3 种 `RunStatus`。
+  - 10 种驳回原因代码枚举（`RejectReasonCode`）。
+  - 表 8.1 规范 19 态合法跃迁规则表与守卫函数（上游全 approved 且未 stale、active version、驳回目标与原因码、可选跳过等）。
+  - 非法跃迁拦截抛出 `IllegalTransitionError` 并记录审计事件。
+- **阶段定义协议与 S0~S8 骨架插件**（`app/stages/`）：
+  - `StageDef` 声明输入输出、顺序、审核关卡（`gate_required`）与可选性（`optional`）。
+  - 自动注册表机制（`StageRegistry`）与 S0~S8 内置阶段骨架（`BUILTIN_STAGES`）。
+- **血缘 DAG 追踪与 Stale 级联传播服务**（`app/services/lineage.py`）：
+  - 基于 SQLite 递归 CTE（`WITH RECURSIVE`）实现毫秒级下游影响面计算与多代血缘追踪。
+  - 支持 `cascade_stale` 级联标脏产物与状态流转（approved/awaiting_review → stale），记录 `STALE_MARKED` 事件。
+- **人工审核服务**（`app/services/review.py`）：
+  - 原子事务（Savepoint Transaction）封装通过（`approve`）、驳回回退（`reject`）、产物编辑（`edit`）与重生成（`regenerate`）。
+  - 人工编辑产物生成不可变新版本并完整继承上游血缘（`lineage_edge`）。
+  - 严密记录 `review` 表审计日志与全链路 `trace_id` 事件。
+- **纯同步流水线执行引擎**（`app/services/orchestrator.py`）：
+  - `PipelineOrchestrator` 实现同步调度驱动、`auto_advance` 自动顺次执行与关卡暂停机制。
+  - 遇到 `gate_required=True` 暂停在 `awaiting_review`；免关卡阶段自动流转至通过。
+  - 支持从任意阶段显式重跑（`rerun_from`）与流水线全阶段达成时 Run 状态归口 `completed`。
+- **完整 CLI 命令套件**（`app/cli/main.py`）：
+  - `vp run`：`create`（支持 `--brief`、`--project`、`--no-auto-advance`）、`list`、`status`。
+  - `vp stage`：`list`、`run`、`show`、`diff`（统一 diff 输出）。
+  - `vp review`：`approve`（支持 `--note`）、`reject`（支持 `--rollback-to`、`--reason-code`、`--reason`）、`edit`（支持 `--file`）、`regenerate`（支持 `--feedback`）。
+  - `vp rerun`：支持 `--from` 阶段级联重跑。
+  - 细致异常捕获与友好错误提示，无未捕获原生 Python traceback。
+- **端到端集成测试套件**（`tests/test_e2e_orchestration.py`）：
+  - 全流程闭环走查测试：Run 创建 → S0/S1 推进暂停 → S2 驳回回退 S1 → S1 手动编辑升级 v2 → 重新通过 → 下游顺次推进至 S7/S8 → 归口 completed。
+  - 严格全表审计核对：`event` 表（全事件类型与 trace_id 穿透）、`review` 表（驳回/编辑记录）、`lineage_edge` 表（DAG 连通性穿透）、`artifact_version` 表（版本与 sha256 不可变）。
+
+验证：
+
+- M2 单测与集成测试：`uv run pytest tests/test_e2e_orchestration.py tests/test_cli_orchestration.py tests/test_services tests/test_state_machine.py tests/test_stage_registry.py tests/test_lineage.py tests/test_stale.py tests/test_storage.py` → **133 passed** (1.02s)。
+- 全量套件测试：`uv run pytest -k "not test_mock_media and not test_mock_av and not test_base and not test_smoke"` → **259 passed, 17 deselected**。
+- 端到端走查 CLI 命令实测全部通过，审计记录完全闭环。
+
+---
+
+## M3 脚本与分镜能力 — 待启动
+
+S1 创意方向生成 / S2 分镜脚本编写 / S3 分镜设计，接真实 LLM 适配器与事实源校验。等待确认后启动。

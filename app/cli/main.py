@@ -541,7 +541,9 @@ def stage_run(
         typer.echo(f"stage {stage_key} run finished: status={sr['status']}, stage_run_id={sr_id}")
         if advanced:
             typer.echo(f"auto advanced stages: {', '.join(advanced)}")
-    except PipelineError as exc:
+    except typer.Exit:
+        raise
+    except (PipelineError, Exception) as exc:
         typer.echo(f"运行 Stage 失败: {exc}", err=True)
         raise typer.Exit(code=1)
     finally:
@@ -573,9 +575,15 @@ def stage_show(
             raise typer.Exit(code=1)
 
         store = ArtifactStore(database, settings.data_path("artifacts"), BlobStore(settings.data_path("blobs")))
-        payload = store.read_json(row["id"], int(row["active_version"]))
+        try:
+            payload = store.read_json(row["id"], int(row["active_version"]))
+        except Exception as exc:
+            typer.echo(f"读取产物失败: {exc}", err=True)
+            raise typer.Exit(code=1)
         typer.echo(json.dumps(payload, ensure_ascii=False, indent=2))
-    except PipelineError as exc:
+    except typer.Exit:
+        raise
+    except (PipelineError, Exception) as exc:
         typer.echo(f"读取产物失败: {exc}", err=True)
         raise typer.Exit(code=1)
     finally:
