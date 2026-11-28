@@ -103,6 +103,7 @@ class PipelineOrchestrator:
         return True
 
     def run_stage(self, run_id: str, stage_key: str) -> str:
+        self._run_repo.get(run_id)
         stage_def = StageRegistry.get(stage_key)
 
         if not self._is_upstream_ready(run_id, stage_def):
@@ -122,17 +123,19 @@ class PipelineOrchestrator:
                 trace_id=new_trace_id(),
             )
             latest = self._sr_repo.get(stage_run_id)
+        elif latest["status"] == StageStatus.STALE.value:
+            stage_run_id, _ = self._sr_repo.create_next_attempt(
+                run_id,
+                stage_key,
+                trace_id=new_trace_id(),
+            )
+            latest = self._sr_repo.get(stage_run_id)
         else:
             stage_run_id = latest["id"]
 
         attempt = int(latest["attempt"])
         trace_id = latest["trace_id"]
         current_status = latest["status"]
-
-        if current_status == StageStatus.STALE.value:
-            validate_transition(current_status, StageStatus.PENDING, "auto_advance")
-            self._sr_repo.update_status(stage_run_id, StageStatus.PENDING.value)
-            current_status = StageStatus.PENDING.value
 
         validate_transition(
             current_status,
@@ -172,6 +175,61 @@ class PipelineOrchestrator:
 
         try:
             res = stage_def.runner(ctx)
+
+            parent_refs: list[ParentRef] = []
+            if stage_def.input_keys:
+                placeholders = ",".join("?" for _ in stage_def.input_keys)
+                rows = self._db.query(
+                    f"SELECT id, active_version FROM artifact WHERE run_id = ? AND stage_key IN ({placeholders}) AND active_version > 0",
+                    [run_id, *stage_def.input_keys],
+                )
+                parent_refs = [
+                    ParentRef(
+                        parent_type="artifact",
+                        parent_id=r["id"],
+                        parent_version=int(r["active_version"]),
+                    )
+                    for r in rows
+                ]
+
+            output_artifact_ids: list[str] = []
+            for slot, payload in res.output_payloads.items():
+                row = self._db.query_one(
+                    "SELECT id FROM artifact WHERE run_id = ? AND stage_key = ? AND slot = ?",
+                    (run_id, stage_key, slot),
+                )
+                if row is not None:
+                    artifact_id = row["id"]
+                else:
+                    artifact_id = self._store.create_artifact(
+                        run_id=run_id,
+                        stage_key=stage_key,
+                        slot=slot,
+                        kind=slot,
+                    )
+                output_artifact_ids.append(artifact_id)
+                self._store.add_json_version(
+                    artifact_id=artifact_id,
+                    payload=payload,
+                    created_by_type="agent",
+                    created_by=stage_key,
+                    stage_run_id=stage_run_id,
+                    parents=parent_refs,
+                )
+                self._event_recorder.record(
+                    EventType.ARTIFACT_CREATED,
+                    run_id=run_id,
+                    stage_run_id=stage_run_id,
+                    artifact_id=artifact_id,
+                    trace_id=trace_id,
+                    actor=self._actor,
+                    payload={"slot": slot},
+                )
+
+            self._db.execute(
+                "UPDATE stage_run SET output_artifact_ids = ? WHERE id = ?",
+                (json.dumps(output_artifact_ids), stage_run_id),
+            )
         except Exception as exc:
             with self._db.transaction():
                 validate_transition(StageStatus.RUNNING, StageStatus.FAILED, "fail")
@@ -194,61 +252,6 @@ class PipelineOrchestrator:
                     },
                 )
             raise
-
-        parent_refs: list[ParentRef] = []
-        if stage_def.input_keys:
-            placeholders = ",".join("?" for _ in stage_def.input_keys)
-            rows = self._db.query(
-                f"SELECT id, active_version FROM artifact WHERE run_id = ? AND stage_key IN ({placeholders}) AND active_version > 0",
-                [run_id, *stage_def.input_keys],
-            )
-            parent_refs = [
-                ParentRef(
-                    parent_type="artifact",
-                    parent_id=r["id"],
-                    parent_version=int(r["active_version"]),
-                )
-                for r in rows
-            ]
-
-        output_artifact_ids: list[str] = []
-        for slot, payload in res.output_payloads.items():
-            row = self._db.query_one(
-                "SELECT id FROM artifact WHERE run_id = ? AND stage_key = ? AND slot = ?",
-                (run_id, stage_key, slot),
-            )
-            if row is not None:
-                artifact_id = row["id"]
-            else:
-                artifact_id = self._store.create_artifact(
-                    run_id=run_id,
-                    stage_key=stage_key,
-                    slot=slot,
-                    kind=slot,
-                )
-            output_artifact_ids.append(artifact_id)
-            self._store.add_json_version(
-                artifact_id=artifact_id,
-                payload=payload,
-                created_by_type="agent",
-                created_by=stage_key,
-                stage_run_id=stage_run_id,
-                parents=parent_refs,
-            )
-            self._event_recorder.record(
-                EventType.ARTIFACT_CREATED,
-                run_id=run_id,
-                stage_run_id=stage_run_id,
-                artifact_id=artifact_id,
-                trace_id=trace_id,
-                actor=self._actor,
-                payload={"slot": slot},
-            )
-
-        self._db.execute(
-            "UPDATE stage_run SET output_artifact_ids = ? WHERE id = ?",
-            (json.dumps(output_artifact_ids), stage_run_id),
-        )
 
         with self._db.transaction():
             if stage_def.gate_required:
@@ -365,7 +368,7 @@ class PipelineOrchestrator:
 
         return executed
 
-    def rerun_from(self, run_id: str, from_stage_key: str, actor: str) -> None:
+    def rerun_from(self, run_id: str, from_stage_key: str, actor: str) -> list[str]:
         StageRegistry.get(from_stage_key)
         self._lineage.cascade_stale(run_id, source_stage_key=from_stage_key, actor=actor)
 
@@ -376,7 +379,8 @@ class PipelineOrchestrator:
             self._sr_repo.create_next_attempt(run_id, from_stage_key, trace_id=new_trace_id())
 
         if bool(run["auto_advance"]):
-            self.advance_run(run_id)
+            return self.advance_run(run_id)
+        return []
 
     def approve(self, stage_run_id: str, note: str = "") -> ReviewResult:
         res = self._review.approve(stage_run_id, note=note)

@@ -1,5 +1,6 @@
 from __future__ import annotations
 
+import difflib
 import json
 import shutil
 from importlib.metadata import version as package_version
@@ -10,25 +11,37 @@ import typer
 from app.assetlib.loader import import_library, load_library, validate_library
 from app.assetlib.models import AssetLibrary
 from app.core.config import Settings, load_settings
-from app.core.errors import AssetValidationError, PipelineError
+from app.core.errors import AssetValidationError, NotFoundError, PipelineError
 from app.core.events import EventRecorder, EventType
 from app.core.ids import new_trace_id
 from app.core.logging import configure_logging, get_logger
 from app.core.media import extract_frame, probe_media
 from app.core.prompts import PromptManager
+from app.core.state_machine import RejectReasonCode, StageStatus
 from app.core.util import canonical_json_bytes
 from app.providers.registry import ProviderRegistry
 from app.providers.runtime import CallContext
+from app.services.lineage import LineageService
+from app.services.orchestrator import PipelineOrchestrator
+from app.services.review import ReviewService
 from app.stages.models import Script, Storyboard
+from app.stages.registry import StageRegistry
+from app.storage.artifact_store import ArtifactStore
 from app.storage.blob_store import BlobStore
 from app.storage.db import Database
-from app.storage.repositories import ProjectRepo
+from app.storage.repositories import ProjectRepo, RunRepo, StageRunRepo
 
 app = typer.Typer(help="APP 推广视频 AI 生产流水线 CLI", no_args_is_help=True, add_completion=False)
 assets_app = typer.Typer(help="事实源资产库操作", no_args_is_help=True)
 app.add_typer(assets_app, name="assets")
 provider_app = typer.Typer(help="适配层操作", no_args_is_help=True)
 app.add_typer(provider_app, name="provider")
+run_app = typer.Typer(help="流水线 Run 操作", no_args_is_help=True)
+app.add_typer(run_app, name="run")
+stage_app = typer.Typer(help="流水线 Stage 操作", no_args_is_help=True)
+app.add_typer(stage_app, name="stage")
+review_app = typer.Typer(help="人工审核操作", no_args_is_help=True)
+app.add_typer(review_app, name="review")
 
 
 @app.callback()
@@ -51,6 +64,43 @@ def _database(settings: Settings) -> Database:
     database = Database(settings.data_path("pipeline.db"))
     database.migrate()
     return database
+
+
+def _services(
+    settings: Settings, database: Database
+) -> tuple[ArtifactStore, BlobStore, LineageService, ReviewService, PipelineOrchestrator]:
+    blobs = BlobStore(settings.data_path("blobs"))
+    store = ArtifactStore(database, settings.data_path("artifacts"), blobs)
+    lineage = LineageService(database, store)
+    review = ReviewService(db=database, artifact_store=store, lineage=lineage, actor=settings.actor)
+    orchestrator = PipelineOrchestrator(
+        settings=settings,
+        db=database,
+        artifact_store=store,
+        blobs=blobs,
+        review=review,
+        lineage=lineage,
+        actor=settings.actor,
+    )
+    return store, blobs, lineage, review, orchestrator
+
+
+def _resolve_slot(database: Database, run_id: str, stage_key: str, slot: str | None) -> str:
+    if slot:
+        return slot
+    try:
+        st_def = StageRegistry.get(stage_key)
+        if st_def.output_slots:
+            return st_def.output_slots[0]
+    except NotFoundError:
+        pass
+    row = database.query_one(
+        "SELECT slot FROM artifact WHERE run_id = ? AND stage_key = ? ORDER BY id LIMIT 1",
+        (run_id, stage_key),
+    )
+    if row and row["slot"]:
+        return str(row["slot"])
+    return "primary"
 
 
 def _load_or_exit(product_dir: Path) -> AssetLibrary:
@@ -312,6 +362,495 @@ def provider_smoke(
         )
     except PipelineError as exc:
         typer.echo(f"smoke 失败: {exc}", err=True)
+        raise typer.Exit(code=1)
+    finally:
+        database.close()
+
+
+@run_app.command("create")
+def run_create(
+    ctx: typer.Context,
+    project: str = typer.Option(..., "--project", help="项目名称或 ID"),
+    brief: Path = typer.Option(..., "--brief", help="Brief JSON 文件路径"),
+    auto_advance: bool = typer.Option(True, "--auto-advance/--no-auto-advance", help="是否自动推进流水线"),
+) -> None:
+    settings = _settings(ctx)
+    if not brief.is_file():
+        typer.echo(f"Brief 文件不存在: {brief}", err=True)
+        raise typer.Exit(code=1)
+    try:
+        brief_data = json.loads(brief.read_text(encoding="utf-8"))
+    except Exception as exc:
+        typer.echo(f"Brief JSON 解析失败: {exc}", err=True)
+        raise typer.Exit(code=1)
+    if not isinstance(brief_data, dict):
+        typer.echo("Brief JSON 格式错误: 顶层必须为 JSON 对象", err=True)
+        raise typer.Exit(code=1)
+
+    try:
+        database = _database(settings)
+    except PipelineError as exc:
+        typer.echo(f"初始化数据库失败: {exc}", err=True)
+        raise typer.Exit(code=1)
+
+    try:
+        project_repo = ProjectRepo(database)
+        proj_row = project_repo.get_by_name(project)
+        if proj_row is None:
+            try:
+                proj_row = project_repo.get(project)
+            except NotFoundError:
+                typer.echo(f"项目不存在: {project}", err=True)
+                raise typer.Exit(code=1)
+        project_id = proj_row["id"]
+
+        store, blobs, lineage, review, orchestrator = _services(settings, database)
+        run_id = orchestrator.create_run(project_id, brief_data, auto_advance=auto_advance)
+
+        sr_repo = StageRunRepo(database)
+        stage_runs = sr_repo.list_for_run(run_id)
+        executed_stages = [
+            sr["stage_key"]
+            for sr in stage_runs
+            if sr["status"] in (StageStatus.APPROVED.value, StageStatus.AWAITING_REVIEW.value, StageStatus.FAILED.value)
+        ]
+        typer.echo(f"run created: {run_id} (project={project_id}, auto_advance={auto_advance})")
+        if executed_stages:
+            typer.echo(f"executed stages: {', '.join(executed_stages)}")
+    except PipelineError as exc:
+        typer.echo(f"创建 Run 失败: {exc}", err=True)
+        raise typer.Exit(code=1)
+    finally:
+        database.close()
+
+
+@run_app.command("list")
+def run_list(
+    ctx: typer.Context,
+    limit: int = typer.Option(50, "--limit", help="返回数量限制"),
+) -> None:
+    settings = _settings(ctx)
+    try:
+        database = _database(settings)
+    except PipelineError as exc:
+        typer.echo(f"初始化数据库失败: {exc}", err=True)
+        raise typer.Exit(code=1)
+
+    try:
+        run_repo = RunRepo(database)
+        runs = run_repo.list(limit=limit)
+        if not runs:
+            typer.echo("没有找到任何 Run 记录")
+            return
+
+        header = f"{'RUN ID':<26} {'PROJECT ID':<26} {'STATUS':<15} {'CREATED AT'}"
+        typer.echo(header)
+        typer.echo("-" * len(header))
+        for r in runs:
+            typer.echo(f"{r['id']:<26} {r['project_id']:<26} {r['status']:<15} {r['created_at']}")
+    finally:
+        database.close()
+
+
+@run_app.command("status")
+def run_status(
+    ctx: typer.Context,
+    run_id: str = typer.Argument(..., help="Run ID"),
+) -> None:
+    settings = _settings(ctx)
+    try:
+        database = _database(settings)
+    except PipelineError as exc:
+        typer.echo(f"初始化数据库失败: {exc}", err=True)
+        raise typer.Exit(code=1)
+
+    try:
+        run_repo = RunRepo(database)
+        try:
+            run = run_repo.get(run_id)
+        except NotFoundError:
+            typer.echo(f"Run 不存在: {run_id}", err=True)
+            raise typer.Exit(code=1)
+
+        typer.echo(f"Run: {run['id']}")
+        typer.echo(f"Project ID:    {run['project_id']}")
+        typer.echo(f"Status:        {run['status']}")
+        typer.echo(f"Auto Advance:  {bool(run['auto_advance'])}")
+        typer.echo(f"Created At:    {run['created_at']}")
+        typer.echo("")
+
+        sr_repo = StageRunRepo(database)
+        stages = StageRegistry.list_pipeline()
+
+        header = f"{'STAGE':<8} {'NAME':<18} {'ATTEMPT':<10} {'STATUS':<18} {'ACTIVE_VER':<12} {'IS_STALE':<8}"
+        typer.echo(header)
+        typer.echo("-" * len(header))
+
+        for st in stages:
+            latest_sr = sr_repo.get_latest(run_id, st.key)
+            attempt_str = str(latest_sr["attempt"]) if latest_sr else "-"
+            status_str = latest_sr["status"] if latest_sr else "pending"
+
+            art_row = database.query_one(
+                "SELECT active_version, is_stale FROM artifact WHERE run_id = ? AND stage_key = ? ORDER BY id LIMIT 1",
+                (run_id, st.key),
+            )
+            if art_row and int(art_row["active_version"]) > 0:
+                ver_str = f"v{art_row['active_version']}"
+                stale_str = "yes" if art_row["is_stale"] else "no"
+            else:
+                ver_str = "-"
+                stale_str = "-"
+
+            typer.echo(
+                f"{st.key:<8} {st.name:<18} {attempt_str:<10} {status_str:<18} {ver_str:<12} {stale_str:<8}"
+            )
+    finally:
+        database.close()
+
+
+@stage_app.command("run")
+def stage_run(
+    ctx: typer.Context,
+    run_id: str = typer.Argument(..., help="Run ID"),
+    stage_key: str = typer.Argument(..., help="Stage Key"),
+) -> None:
+    settings = _settings(ctx)
+    try:
+        database = _database(settings)
+    except PipelineError as exc:
+        typer.echo(f"初始化数据库失败: {exc}", err=True)
+        raise typer.Exit(code=1)
+
+    try:
+        run_repo = RunRepo(database)
+        try:
+            run = run_repo.get(run_id)
+        except NotFoundError:
+            typer.echo(f"Run 不存在: {run_id}", err=True)
+            raise typer.Exit(code=1)
+
+        store, blobs, lineage, review, orchestrator = _services(settings, database)
+        sr_id = orchestrator.run_stage(run_id, stage_key)
+        sr = StageRunRepo(database).get(sr_id)
+
+        advanced: list[str] = []
+        if bool(run["auto_advance"]) and sr["status"] == StageStatus.APPROVED.value:
+            advanced = orchestrator.advance_run(run_id)
+
+        typer.echo(f"stage {stage_key} run finished: status={sr['status']}, stage_run_id={sr_id}")
+        if advanced:
+            typer.echo(f"auto advanced stages: {', '.join(advanced)}")
+    except PipelineError as exc:
+        typer.echo(f"运行 Stage 失败: {exc}", err=True)
+        raise typer.Exit(code=1)
+    finally:
+        database.close()
+
+
+@stage_app.command("show")
+def stage_show(
+    ctx: typer.Context,
+    run_id: str = typer.Argument(..., help="Run ID"),
+    stage_key: str = typer.Argument(..., help="Stage Key"),
+    slot: str = typer.Option(None, "--slot", help="产物槽位名称"),
+) -> None:
+    settings = _settings(ctx)
+    try:
+        database = _database(settings)
+    except PipelineError as exc:
+        typer.echo(f"初始化数据库失败: {exc}", err=True)
+        raise typer.Exit(code=1)
+
+    try:
+        target_slot = _resolve_slot(database, run_id, stage_key, slot)
+        row = database.query_one(
+            "SELECT id, active_version FROM artifact WHERE run_id = ? AND stage_key = ? AND slot = ?",
+            (run_id, stage_key, target_slot),
+        )
+        if row is None or int(row["active_version"]) == 0:
+            typer.echo(f"未找到有效产物: run_id={run_id}, stage={stage_key}, slot={target_slot}", err=True)
+            raise typer.Exit(code=1)
+
+        store = ArtifactStore(database, settings.data_path("artifacts"), BlobStore(settings.data_path("blobs")))
+        payload = store.read_json(row["id"], int(row["active_version"]))
+        typer.echo(json.dumps(payload, ensure_ascii=False, indent=2))
+    except PipelineError as exc:
+        typer.echo(f"读取产物失败: {exc}", err=True)
+        raise typer.Exit(code=1)
+    finally:
+        database.close()
+
+
+@stage_app.command("diff")
+def stage_diff(
+    ctx: typer.Context,
+    run_id: str = typer.Argument(..., help="Run ID"),
+    stage_key: str = typer.Argument(..., help="Stage Key"),
+    slot: str = typer.Option(None, "--slot", help="产物槽位名称"),
+    v1: int = typer.Option(None, "--v1", help="基准版本号"),
+    v2: int = typer.Option(None, "--v2", help="目标版本号"),
+) -> None:
+    settings = _settings(ctx)
+    try:
+        database = _database(settings)
+    except PipelineError as exc:
+        typer.echo(f"初始化数据库失败: {exc}", err=True)
+        raise typer.Exit(code=1)
+
+    try:
+        target_slot = _resolve_slot(database, run_id, stage_key, slot)
+        row = database.query_one(
+            "SELECT id, active_version FROM artifact WHERE run_id = ? AND stage_key = ? AND slot = ?",
+            (run_id, stage_key, target_slot),
+        )
+        if row is None or int(row["active_version"]) == 0:
+            typer.echo(f"未找到有效产物: run_id={run_id}, stage={stage_key}, slot={target_slot}", err=True)
+            raise typer.Exit(code=1)
+
+        artifact_id = row["id"]
+        ver2 = v2 if v2 is not None else int(row["active_version"])
+        ver1 = v1 if v1 is not None else (ver2 - 1)
+
+        if ver1 < 1:
+            typer.echo(f"基准版本号无效 (v1={ver1})，无法进行对比", err=True)
+            raise typer.Exit(code=1)
+
+        store = ArtifactStore(database, settings.data_path("artifacts"), BlobStore(settings.data_path("blobs")))
+        try:
+            payload1 = store.read_json(artifact_id, ver1)
+            payload2 = store.read_json(artifact_id, ver2)
+        except Exception as exc:
+            typer.echo(f"读取版本数据失败: {exc}", err=True)
+            raise typer.Exit(code=1)
+
+        lines1 = json.dumps(payload1, ensure_ascii=False, indent=2).splitlines(keepends=True)
+        lines2 = json.dumps(payload2, ensure_ascii=False, indent=2).splitlines(keepends=True)
+
+        diff = list(
+            difflib.unified_diff(
+                lines1,
+                lines2,
+                fromfile=f"v{ver1}",
+                tofile=f"v{ver2}",
+            )
+        )
+        if diff:
+            typer.echo("".join(diff), nl=False)
+        else:
+            typer.echo(f"v{ver1} and v{ver2} are identical")
+    except PipelineError as exc:
+        typer.echo(f"对比失败: {exc}", err=True)
+        raise typer.Exit(code=1)
+    finally:
+        database.close()
+
+
+@review_app.command("approve")
+def review_approve(
+    ctx: typer.Context,
+    run_id: str = typer.Argument(..., help="Run ID"),
+    stage_key: str = typer.Argument(..., help="Stage Key"),
+    note: str = typer.Option("", "--note", help="审核备注"),
+) -> None:
+    settings = _settings(ctx)
+    try:
+        database = _database(settings)
+    except PipelineError as exc:
+        typer.echo(f"初始化数据库失败: {exc}", err=True)
+        raise typer.Exit(code=1)
+
+    try:
+        sr_repo = StageRunRepo(database)
+        latest_sr = sr_repo.get_latest(run_id, stage_key)
+        if latest_sr is None:
+            typer.echo(f"未找到 StageRun: run_id={run_id}, stage={stage_key}", err=True)
+            raise typer.Exit(code=1)
+
+        store, blobs, lineage, review, orchestrator = _services(settings, database)
+        review.approve(latest_sr["id"], note=note)
+
+        run = RunRepo(database).get(run_id)
+        advanced: list[str] = []
+        if bool(run["auto_advance"]):
+            advanced = orchestrator.advance_run(run_id)
+
+        typer.echo(f"approved stage {stage_key} (stage_run_id={latest_sr['id']})")
+        if advanced:
+            typer.echo(f"auto advanced stages: {', '.join(advanced)}")
+    except PipelineError as exc:
+        typer.echo(f"审核批准失败: {exc}", err=True)
+        raise typer.Exit(code=1)
+    finally:
+        database.close()
+
+
+@review_app.command("reject")
+def review_reject(
+    ctx: typer.Context,
+    run_id: str = typer.Argument(..., help="Run ID"),
+    stage_key: str = typer.Argument(..., help="Stage Key"),
+    rollback_to: str = typer.Option(..., "--rollback-to", help="回滚目标 Stage"),
+    reason_code: str = typer.Option(..., "--reason-code", help="拒绝原因代码"),
+    reason: str = typer.Option(..., "--reason", help="拒绝原因说明"),
+) -> None:
+    settings = _settings(ctx)
+    try:
+        code_enum = RejectReasonCode(reason_code)
+    except ValueError:
+        valid_codes = ", ".join(c.value for c in RejectReasonCode)
+        typer.echo(f"无效的原因代码: '{reason_code}'. 可选值: {valid_codes}", err=True)
+        raise typer.Exit(code=1)
+
+    try:
+        database = _database(settings)
+    except PipelineError as exc:
+        typer.echo(f"初始化数据库失败: {exc}", err=True)
+        raise typer.Exit(code=1)
+
+    try:
+        sr_repo = StageRunRepo(database)
+        latest_sr = sr_repo.get_latest(run_id, stage_key)
+        if latest_sr is None:
+            typer.echo(f"未找到 StageRun: run_id={run_id}, stage={stage_key}", err=True)
+            raise typer.Exit(code=1)
+
+        store, blobs, lineage, review, orchestrator = _services(settings, database)
+        res = review.reject(
+            stage_run_id=latest_sr["id"],
+            rollback_to=rollback_to,
+            reason_code=code_enum,
+            reason_text=reason,
+        )
+        typer.echo(
+            f"rejected stage {stage_key}: rollback to {rollback_to}, new pending stage_run_id={res.new_stage_run_id}"
+        )
+    except PipelineError as exc:
+        typer.echo(f"审核拒绝失败: {exc}", err=True)
+        raise typer.Exit(code=1)
+    finally:
+        database.close()
+
+
+@review_app.command("edit")
+def review_edit(
+    ctx: typer.Context,
+    run_id: str = typer.Argument(..., help="Run ID"),
+    stage_key: str = typer.Argument(..., help="Stage Key"),
+    file: Path = typer.Option(..., "--file", help="修改后的 JSON 产物文件路径"),
+    slot: str = typer.Option(None, "--slot", help="产物槽位名称"),
+    note: str = typer.Option("", "--note", help="编辑说明备注"),
+) -> None:
+    settings = _settings(ctx)
+    if not file.is_file():
+        typer.echo(f"产物文件不存在: {file}", err=True)
+        raise typer.Exit(code=1)
+
+    try:
+        database = _database(settings)
+    except PipelineError as exc:
+        typer.echo(f"初始化数据库失败: {exc}", err=True)
+        raise typer.Exit(code=1)
+
+    try:
+        target_slot = _resolve_slot(database, run_id, stage_key, slot)
+        sr_repo = StageRunRepo(database)
+        latest_sr = sr_repo.get_latest(run_id, stage_key)
+        if latest_sr is None:
+            typer.echo(f"未找到 StageRun: run_id={run_id}, stage={stage_key}", err=True)
+            raise typer.Exit(code=1)
+
+        store, blobs, lineage, review, orchestrator = _services(settings, database)
+        res = review.edit(
+            stage_run_id=latest_sr["id"],
+            slot=target_slot,
+            new_payload_path=file,
+            note=note,
+        )
+        typer.echo(
+            f"edited stage {stage_key} slot {target_slot}: new active version v{res.new_version}"
+        )
+    except PipelineError as exc:
+        typer.echo(f"编辑产物失败: {exc}", err=True)
+        raise typer.Exit(code=1)
+    finally:
+        database.close()
+
+
+@review_app.command("regenerate")
+def review_regenerate(
+    ctx: typer.Context,
+    run_id: str = typer.Argument(..., help="Run ID"),
+    stage_key: str = typer.Argument(..., help="Stage Key"),
+    feedback: str = typer.Option(..., "--feedback", help="重新生成反馈意见"),
+) -> None:
+    settings = _settings(ctx)
+    try:
+        database = _database(settings)
+    except PipelineError as exc:
+        typer.echo(f"初始化数据库失败: {exc}", err=True)
+        raise typer.Exit(code=1)
+
+    try:
+        sr_repo = StageRunRepo(database)
+        latest_sr = sr_repo.get_latest(run_id, stage_key)
+        if latest_sr is None:
+            typer.echo(f"未找到 StageRun: run_id={run_id}, stage={stage_key}", err=True)
+            raise typer.Exit(code=1)
+
+        store, blobs, lineage, review, orchestrator = _services(settings, database)
+        res = review.regenerate(latest_sr["id"], feedback_text=feedback)
+
+        run = RunRepo(database).get(run_id)
+        advanced: list[str] = []
+        if bool(run["auto_advance"]):
+            advanced = orchestrator.advance_run(run_id)
+
+        typer.echo(
+            f"regenerate requested for stage {stage_key}: new pending stage_run_id={res.new_stage_run_id}"
+        )
+        if advanced:
+            typer.echo(f"auto advanced stages: {', '.join(advanced)}")
+    except PipelineError as exc:
+        typer.echo(f"请求重新生成失败: {exc}", err=True)
+        raise typer.Exit(code=1)
+    finally:
+        database.close()
+
+
+@app.command("rerun")
+def rerun_cmd(
+    ctx: typer.Context,
+    run_id: str = typer.Argument(..., help="Run ID"),
+    from_stage: str = typer.Option(..., "--from", help="重跑起始 Stage Key"),
+) -> None:
+    settings = _settings(ctx)
+    try:
+        database = _database(settings)
+    except PipelineError as exc:
+        typer.echo(f"初始化数据库失败: {exc}", err=True)
+        raise typer.Exit(code=1)
+
+    try:
+        try:
+            RunRepo(database).get(run_id)
+        except NotFoundError:
+            typer.echo(f"Run 不存在: {run_id}", err=True)
+            raise typer.Exit(code=1)
+
+        try:
+            StageRegistry.get(from_stage)
+        except NotFoundError:
+            typer.echo(f"Stage 不存在: {from_stage}", err=True)
+            raise typer.Exit(code=1)
+
+        store, blobs, lineage, review, orchestrator = _services(settings, database)
+        advanced = orchestrator.rerun_from(run_id, from_stage, actor=settings.actor)
+        typer.echo(f"rerun initiated for run {run_id} from stage {from_stage}")
+        if advanced:
+            typer.echo(f"auto advanced stages: {', '.join(advanced)}")
+    except PipelineError as exc:
+        typer.echo(f"重跑失败: {exc}", err=True)
         raise typer.Exit(code=1)
     finally:
         database.close()

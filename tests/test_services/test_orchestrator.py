@@ -353,3 +353,76 @@ def test_stage_execution_failure_sets_status_failed(
     assert sr is not None
     assert sr["status"] == StageStatus.FAILED.value
     assert "simulated model provider explosion" in (sr["error"] or "")
+
+
+def test_run_stage_with_nonexistent_run_id_raises_not_found(
+    orchestrator: PipelineOrchestrator,
+) -> None:
+    with pytest.raises(NotFoundError):
+        orchestrator.run_stage("run_nonexistent", "S0")
+
+
+def test_run_stage_on_stale_stage_creates_next_attempt(
+    orchestrator: PipelineOrchestrator,
+    project_id: str,
+    db: Database,
+    review_svc: ReviewService,
+) -> None:
+    brief = {"product_name": "FlowNote"}
+    run_id = orchestrator.create_run(project_id, brief, auto_advance=False)
+    orchestrator.run_stage(run_id, "S0")
+    s1_id = orchestrator.run_stage(run_id, "S1")
+    review_svc.approve(s1_id)
+    orchestrator.run_stage(run_id, "S2")
+
+    # Mark S2 stale via rerun_from S1
+    orchestrator.rerun_from(run_id, "S1", actor="test")
+
+    sr_repo = StageRunRepo(db)
+    s2_stale = sr_repo.get_latest(run_id, "S2")
+    assert s2_stale is not None
+    assert s2_stale["status"] == StageStatus.STALE.value
+    assert s2_stale["attempt"] == 1
+
+    # Run and approve attempt 2 of S1
+    orchestrator.run_stage(run_id, "S1")
+    s1_attempt2 = sr_repo.get_latest(run_id, "S1")
+    assert s1_attempt2 is not None
+    assert s1_attempt2["attempt"] == 2
+    assert s1_attempt2["status"] == StageStatus.AWAITING_REVIEW.value
+    review_svc.approve(s1_attempt2["id"])
+
+    # Now run S2 manually
+    s2_new_id = orchestrator.run_stage(run_id, "S2")
+    s2_latest = sr_repo.get_latest(run_id, "S2")
+    assert s2_latest is not None
+    assert s2_latest["attempt"] == 2
+    assert s2_latest["id"] == s2_new_id
+    # Attempt 1 should still be preserved as stale
+    s2_attempt1 = sr_repo.get(s2_stale["id"])
+    assert s2_attempt1["status"] == StageStatus.STALE.value
+    assert s2_attempt1["attempt"] == 1
+
+
+def test_post_runner_persistence_failure_marks_stage_failed(
+    orchestrator: PipelineOrchestrator,
+    project_id: str,
+    db: Database,
+    store: ArtifactStore,
+) -> None:
+    brief = {"product_name": "FlowNote"}
+    run_id = orchestrator.create_run(project_id, brief, auto_advance=False)
+    orchestrator.run_stage(run_id, "S0")
+
+    # Mock add_json_version to raise an error during post-runner persistence
+    from unittest.mock import patch
+
+    with patch.object(store, "add_json_version", side_effect=RuntimeError("disk write failed")):
+        with pytest.raises(RuntimeError, match="disk write failed"):
+            orchestrator.run_stage(run_id, "S1")
+
+    sr = StageRunRepo(db).get_latest(run_id, "S1")
+    assert sr is not None
+    assert sr["status"] == StageStatus.FAILED.value
+    assert "disk write failed" in (sr["error"] or "")
+
