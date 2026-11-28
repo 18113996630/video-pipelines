@@ -9,6 +9,11 @@ from app.storage.repositories import EventRepo
 class EventType:
     INIT = "init"
     STATE_CHANGE = "state_change"
+    STAGE_STATUS_CHANGED = "stage_status_changed"
+    STAGE_APPROVED = "stage_approved"
+    STAGE_REJECTED = "stage_rejected"
+    STAGE_EDITED = "stage_edited"
+    STAGE_REGENERATE_REQUESTED = "stage_regenerate_requested"
     MODEL_CALL = "model_call"
     HUMAN_ACTION = "human_action"
     ARTIFACT_CREATED = "artifact_created"

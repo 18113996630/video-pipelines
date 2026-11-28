@@ -36,3 +36,21 @@ class ProviderTimeoutError(ProviderError):
 
 class ProviderOutputError(ProviderError):
     """A provider returned output that cannot be parsed into the expected shape."""
+
+
+class IllegalTransitionError(PipelineError):
+    """An illegal stage status transition was attempted or a guard condition failed."""
+
+    def __init__(
+        self,
+        message: str,
+        *,
+        current: str | None = None,
+        target: str | None = None,
+        trigger: str | None = None,
+    ) -> None:
+        super().__init__(message)
+        self.current = current
+        self.target = target
+        self.trigger = trigger
+
