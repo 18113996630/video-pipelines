@@ -5,7 +5,7 @@ import sqlite3
 from typing import Any
 
 from app.core.errors import NotFoundError
-from app.core.ids import new_id
+from app.core.ids import new_id, new_trace_id
 from app.core.redaction import redact_obj
 from app.core.util import canonical_json_bytes, utc_now_iso
 from app.storage.db import Database
@@ -60,6 +60,175 @@ class RunRepo:
             ),
         )
         return run_id
+
+    def get(self, run_id: str) -> sqlite3.Row:
+        row = self._db.query_one("SELECT * FROM run WHERE id=?", (run_id,))
+        if row is None:
+            raise NotFoundError(f"run not found: {run_id}")
+        return row
+
+    def list(self, limit: int = 50) -> list[sqlite3.Row]:
+        return self._db.query("SELECT * FROM run ORDER BY created_at DESC LIMIT ?", (limit,))
+
+    def update_status(self, run_id: str, status: str) -> None:
+        cursor = self._db.execute("UPDATE run SET status=? WHERE id=?", (status, run_id))
+        if cursor.rowcount == 0:
+            raise NotFoundError(f"run not found: {run_id}")
+
+
+class StageRunRepo:
+    def __init__(self, db: Database) -> None:
+        self._db = db
+
+    def create(
+        self,
+        run_id: str,
+        stage_key: str,
+        attempt: int = 1,
+        trace_id: str | None = None,
+        input_refs: list[str] | None = None,
+        feedback_text: str | None = None,
+        output_artifact_ids: list[str] | None = None,
+    ) -> str:
+        stage_run_id = new_id("sr")
+        effective_trace_id = trace_id or new_trace_id()
+        self._db.execute(
+            """INSERT INTO stage_run(
+                id, run_id, stage_key, attempt, status, input_refs, output_artifact_ids,
+                feedback_text, error, lease_owner, lease_expires_at, started_at, finished_at, trace_id
+            ) VALUES (?,?,?,?,?,?,?,?,?,?,?,?,?,?)""",
+            (
+                stage_run_id,
+                run_id,
+                stage_key,
+                attempt,
+                "pending",
+                json.dumps(input_refs or [], ensure_ascii=False),
+                json.dumps(output_artifact_ids or [], ensure_ascii=False),
+                feedback_text,
+                None,
+                None,
+                None,
+                None,
+                None,
+                effective_trace_id,
+            ),
+        )
+        return stage_run_id
+
+    def get(self, stage_run_id: str) -> sqlite3.Row:
+        row = self._db.query_one("SELECT * FROM stage_run WHERE id=?", (stage_run_id,))
+        if row is None:
+            raise NotFoundError(f"stage_run not found: {stage_run_id}")
+        return row
+
+    def get_latest(self, run_id: str, stage_key: str) -> sqlite3.Row | None:
+        return self._db.query_one(
+            "SELECT * FROM stage_run WHERE run_id=? AND stage_key=? ORDER BY attempt DESC LIMIT 1",
+            (run_id, stage_key),
+        )
+
+    def list_for_run(self, run_id: str) -> list[sqlite3.Row]:
+        return self._db.query("SELECT * FROM stage_run WHERE run_id=? ORDER BY rowid", (run_id,))
+
+    def update_status(
+        self,
+        stage_run_id: str,
+        status: str,
+        error: str | None = None,
+        finished: bool = False,
+    ) -> None:
+        now = utc_now_iso()
+        updates = ["status = ?"]
+        params: list[Any] = [status]
+        if status == "running":
+            updates.append("started_at = COALESCE(started_at, ?)")
+            params.append(now)
+        if finished:
+            updates.append("finished_at = ?")
+            params.append(now)
+        if error is not None:
+            updates.append("error = ?")
+            params.append(error)
+        params.append(stage_run_id)
+        sql = f"UPDATE stage_run SET {', '.join(updates)} WHERE id = ?"
+        cursor = self._db.execute(sql, params)
+        if cursor.rowcount == 0:
+            raise NotFoundError(f"stage_run not found: {stage_run_id}")
+
+    def create_next_attempt(
+        self,
+        run_id: str,
+        stage_key: str,
+        trace_id: str,
+        feedback_text: str | None = None,
+    ) -> tuple[str, int]:
+        latest = self.get_latest(run_id, stage_key)
+        attempt = (int(latest["attempt"]) + 1) if latest is not None else 1
+        input_refs: list[str] = []
+        if latest is not None and latest["input_refs"]:
+            input_refs = json.loads(latest["input_refs"])
+        stage_run_id = self.create(
+            run_id=run_id,
+            stage_key=stage_key,
+            attempt=attempt,
+            trace_id=trace_id,
+            input_refs=input_refs,
+            feedback_text=feedback_text,
+        )
+        return stage_run_id, attempt
+
+
+class ReviewRepo:
+    def __init__(self, db: Database) -> None:
+        self._db = db
+
+    def create(
+        self,
+        stage_run_id: str,
+        actor: str,
+        action: str,
+        reason_code: str | None = None,
+        reason_text: str | None = None,
+        rollback_to: str | None = None,
+        before_ref: str | None = None,
+        after_ref: str | None = None,
+        note: str | None = None,
+        artifact_id: str | None = None,
+        artifact_version: int | None = None,
+    ) -> str:
+        review_id = new_id("rev")
+        self._db.execute(
+            """INSERT INTO review(
+                id, stage_run_id, artifact_id, artifact_version, actor, action,
+                reason_code, reason_text, rollback_to, before_ref, after_ref, note, created_at
+            ) VALUES (?,?,?,?,?,?,?,?,?,?,?,?,?)""",
+            (
+                review_id,
+                stage_run_id,
+                artifact_id,
+                artifact_version,
+                actor,
+                action,
+                reason_code,
+                reason_text,
+                rollback_to,
+                before_ref,
+                after_ref,
+                note,
+                utc_now_iso(),
+            ),
+        )
+        return review_id
+
+    def get(self, review_id: str) -> sqlite3.Row:
+        row = self._db.query_one("SELECT * FROM review WHERE id=?", (review_id,))
+        if row is None:
+            raise NotFoundError(f"review not found: {review_id}")
+        return row
+
+    def list_for_stage_run(self, stage_run_id: str) -> list[sqlite3.Row]:
+        return self._db.query("SELECT * FROM review WHERE stage_run_id=? ORDER BY rowid", (stage_run_id,))
 
 
 class EventRepo:

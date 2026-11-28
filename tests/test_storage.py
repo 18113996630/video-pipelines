@@ -8,7 +8,14 @@ from app.core.errors import NotFoundError, StorageError
 from app.storage.artifact_store import ArtifactStore, ParentRef
 from app.storage.blob_store import BlobStore
 from app.storage.db import MIGRATIONS, Database
-from app.storage.repositories import AssetRepo, EventRepo, ProjectRepo
+from app.storage.repositories import (
+    AssetRepo,
+    EventRepo,
+    ProjectRepo,
+    ReviewRepo,
+    RunRepo,
+    StageRunRepo,
+)
 
 
 def test_migrate_creates_tables_and_is_idempotent(db: Database) -> None:
@@ -243,3 +250,137 @@ def test_migration_v1_to_v2_upgrade(tmp_path: Path) -> None:
     assert row["content_hash"] == "h"
     assert row["blob_sha"] is None
     second.close()
+
+
+def test_stage_run_create_and_lifecycle(db: Database, run_id: str) -> None:
+    repo = StageRunRepo(db)
+    sr_id = repo.create(run_id, "S0", attempt=1, input_refs=["asset:x:1"])
+    row = repo.get(sr_id)
+    assert row["id"] == sr_id
+    assert row["run_id"] == run_id
+    assert row["stage_key"] == "S0"
+    assert row["attempt"] == 1
+    assert row["status"] == "pending"
+    assert row["input_refs"] == '["asset:x:1"]'
+    assert row["started_at"] is None
+    assert row["finished_at"] is None
+    assert row["error"] is None
+
+    latest = repo.get_latest(run_id, "S0")
+    assert latest is not None
+    assert latest["id"] == sr_id
+
+    repo.update_status(sr_id, "running")
+    running_row = repo.get(sr_id)
+    assert running_row["status"] == "running"
+    assert running_row["started_at"] is not None
+    assert running_row["finished_at"] is None
+
+    repo.update_status(sr_id, "approved", finished=True)
+    finished_row = repo.get(sr_id)
+    assert finished_row["status"] == "approved"
+    assert finished_row["finished_at"] is not None
+
+
+def test_stage_run_attempts_and_feedback(db: Database, run_id: str) -> None:
+    repo = StageRunRepo(db)
+    sr_id_1 = repo.create(run_id, "S1", attempt=1, input_refs=["ref:a"])
+    repo.update_status(sr_id_1, "rejected", error="script rejected", finished=True)
+
+    sr_id_2, attempt_2 = repo.create_next_attempt(
+        run_id, "S1", trace_id="trace_retry", feedback_text="improve hook"
+    )
+    assert attempt_2 == 2
+    row_2 = repo.get(sr_id_2)
+    assert row_2["attempt"] == 2
+    assert row_2["status"] == "pending"
+    assert row_2["feedback_text"] == "improve hook"
+    assert row_2["trace_id"] == "trace_retry"
+    assert row_2["input_refs"] == '["ref:a"]'
+
+    latest = repo.get_latest(run_id, "S1")
+    assert latest is not None
+    assert latest["id"] == sr_id_2
+    assert latest["attempt"] == 2
+
+    runs = repo.list_for_run(run_id)
+    assert len(runs) == 2
+    assert [r["id"] for r in runs] == [sr_id_1, sr_id_2]
+
+    sr_fresh_id, fresh_attempt = repo.create_next_attempt(run_id, "S2", trace_id="trace_s2")
+    assert fresh_attempt == 1
+    assert repo.get(sr_fresh_id)["attempt"] == 1
+
+
+def test_stage_run_errors_and_not_found(db: Database, run_id: str) -> None:
+    repo = StageRunRepo(db)
+    with pytest.raises(NotFoundError):
+        repo.get("sr_nonexistent")
+    with pytest.raises(NotFoundError):
+        repo.update_status("sr_nonexistent", "running")
+
+
+def test_review_repo_crud_and_ordering(db: Database, run_id: str) -> None:
+    sr_repo = StageRunRepo(db)
+    sr_id = sr_repo.create(run_id, "S1")
+
+    rev_repo = ReviewRepo(db)
+    rev_id_1 = rev_repo.create(
+        stage_run_id=sr_id,
+        actor="lead_editor",
+        action="reject",
+        reason_code="SCRIPT_QUALITY",
+        reason_text="Pacing too slow",
+        rollback_to="S0",
+        note="revise script",
+        artifact_id="art_1",
+        artifact_version=1,
+    )
+    rev_row_1 = rev_repo.get(rev_id_1)
+    assert rev_row_1["stage_run_id"] == sr_id
+    assert rev_row_1["actor"] == "lead_editor"
+    assert rev_row_1["action"] == "reject"
+    assert rev_row_1["reason_code"] == "SCRIPT_QUALITY"
+    assert rev_row_1["reason_text"] == "Pacing too slow"
+    assert rev_row_1["rollback_to"] == "S0"
+    assert rev_row_1["artifact_id"] == "art_1"
+    assert rev_row_1["artifact_version"] == 1
+
+    rev_id_2 = rev_repo.create(
+        stage_run_id=sr_id,
+        actor="producer",
+        action="approve",
+        note="looks good now",
+    )
+    reviews = rev_repo.list_for_stage_run(sr_id)
+    assert len(reviews) == 2
+    assert reviews[0]["id"] == rev_id_1
+    assert reviews[1]["id"] == rev_id_2
+
+    assert rev_repo.list_for_stage_run("sr_other") == []
+    with pytest.raises(NotFoundError):
+        rev_repo.get("rev_nonexistent")
+
+
+def test_run_repo_get_list_update(db: Database, project_id: str, run_id: str) -> None:
+    repo = RunRepo(db)
+    row = repo.get(run_id)
+    assert row["id"] == run_id
+    assert row["status"] == "active"
+
+    repo.update_status(run_id, "completed")
+    updated_row = repo.get(run_id)
+    assert updated_row["status"] == "completed"
+
+    run_id_2 = repo.create(project_id)
+    runs = repo.list(limit=10)
+    assert len(runs) >= 2
+    assert runs[0]["id"] == run_id_2
+
+    limited = repo.list(limit=1)
+    assert len(limited) == 1
+
+    with pytest.raises(NotFoundError):
+        repo.get("run_nonexistent")
+    with pytest.raises(NotFoundError):
+        repo.update_status("run_nonexistent", "aborted")
