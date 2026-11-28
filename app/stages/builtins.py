@@ -6,6 +6,18 @@ from app.stages.registry import register_stage
 
 def _make_placeholder_runner(stage_key: str, output_slots: list[str]) -> StageRunner:
     def _runner(ctx: StageContext) -> StageResult:
+        if stage_key == "S0" and "brief" in output_slots:
+            try:
+                row = ctx.db.query_one(
+                    "SELECT id, active_version FROM artifact WHERE run_id = ? AND stage_key = 'S0' AND slot = 'brief'",
+                    (ctx.run_id,),
+                )
+                if row is not None and int(row["active_version"]) > 0:
+                    existing = ctx.artifact_store.read_json(row["id"], int(row["active_version"]))
+                    if isinstance(existing, dict):
+                        return StageResult(output_payloads={"brief": existing})
+            except Exception:
+                pass
         return StageResult(
             output_payloads={
                 slot: {

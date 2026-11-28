@@ -492,10 +492,10 @@ def run_status(
             status_str = latest_sr["status"] if latest_sr else "pending"
 
             art_row = database.query_one(
-                "SELECT active_version, is_stale FROM artifact WHERE run_id = ? AND stage_key = ? ORDER BY id LIMIT 1",
+                "SELECT MAX(active_version) AS active_version, MAX(is_stale) AS is_stale FROM artifact WHERE run_id = ? AND stage_key = ?",
                 (run_id, st.key),
             )
-            if art_row and int(art_row["active_version"]) > 0:
+            if art_row and art_row["active_version"] is not None and int(art_row["active_version"]) > 0:
                 ver_str = f"v{art_row['active_version']}"
                 stale_str = "yes" if art_row["is_stale"] else "no"
             else:

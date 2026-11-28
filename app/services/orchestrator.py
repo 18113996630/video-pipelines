@@ -46,6 +46,34 @@ class PipelineOrchestrator:
         self._sr_repo = StageRunRepo(db)
         self._event_recorder = EventRecorder(db, actor=actor)
 
+    def _validate_transition_and_record(
+        self,
+        current: StageStatus | str,
+        target: StageStatus | str,
+        trigger: str,
+        ctx: TransitionContext | None = None,
+        run_id: str | None = None,
+        stage_run_id: str | None = None,
+        trace_id: str | None = None,
+    ) -> None:
+        try:
+            validate_transition(current, target, trigger, ctx)
+        except IllegalTransitionError as exc:
+            self._event_recorder.record(
+                EventType.ILLEGAL_TRANSITION,
+                run_id=run_id,
+                stage_run_id=stage_run_id,
+                trace_id=trace_id or new_trace_id(),
+                actor=self._actor,
+                payload={
+                    "current": exc.current,
+                    "target": exc.target,
+                    "trigger": exc.trigger,
+                    "message": str(exc),
+                },
+            )
+            raise
+
     def create_run(
         self,
         project_id: str,
@@ -107,12 +135,28 @@ class PipelineOrchestrator:
         stage_def = StageRegistry.get(stage_key)
 
         if not self._is_upstream_ready(run_id, stage_def):
-            raise IllegalTransitionError(
+            latest = self._sr_repo.get_latest(run_id, stage_key)
+            current_status = latest["status"] if latest else stage_key
+            exc = IllegalTransitionError(
                 "upstream not approved or stale",
-                current=stage_key,
+                current=current_status,
                 target=StageStatus.RUNNING.value,
                 trigger="start",
             )
+            self._event_recorder.record(
+                EventType.ILLEGAL_TRANSITION,
+                run_id=run_id,
+                stage_run_id=latest["id"] if latest else None,
+                trace_id=latest["trace_id"] if latest else new_trace_id(),
+                actor=self._actor,
+                payload={
+                    "current": exc.current,
+                    "target": exc.target,
+                    "trigger": exc.trigger,
+                    "message": str(exc),
+                },
+            )
+            raise exc
 
         latest = self._sr_repo.get_latest(run_id, stage_key)
         if latest is None:
@@ -123,7 +167,16 @@ class PipelineOrchestrator:
                 trace_id=new_trace_id(),
             )
             latest = self._sr_repo.get(stage_run_id)
-        elif latest["status"] in (StageStatus.STALE.value, StageStatus.REJECTED.value):
+        elif latest["status"] in (StageStatus.STALE.value, StageStatus.REJECTED.value, StageStatus.FAILED.value):
+            if latest["status"] == StageStatus.FAILED.value:
+                self._validate_transition_and_record(
+                    StageStatus.FAILED,
+                    StageStatus.PENDING,
+                    "retry",
+                    run_id=run_id,
+                    stage_run_id=latest["id"],
+                    trace_id=latest["trace_id"],
+                )
             stage_run_id, _ = self._sr_repo.create_next_attempt(
                 run_id,
                 stage_key,
@@ -137,11 +190,14 @@ class PipelineOrchestrator:
         trace_id = latest["trace_id"]
         current_status = latest["status"]
 
-        validate_transition(
+        self._validate_transition_and_record(
             current_status,
             StageStatus.RUNNING,
             "start",
             TransitionContext(upstream_all_approved=True, upstream_has_stale=False),
+            run_id=run_id,
+            stage_run_id=stage_run_id,
+            trace_id=trace_id,
         )
 
         with self._db.transaction():
@@ -192,44 +248,99 @@ class PipelineOrchestrator:
                     for r in rows
                 ]
 
-            output_artifact_ids: list[str] = []
-            for slot, payload in res.output_payloads.items():
-                row = self._db.query_one(
-                    "SELECT id FROM artifact WHERE run_id = ? AND stage_key = ? AND slot = ?",
-                    (run_id, stage_key, slot),
-                )
-                if row is not None:
-                    artifact_id = row["id"]
-                else:
-                    artifact_id = self._store.create_artifact(
-                        run_id=run_id,
-                        stage_key=stage_key,
-                        slot=slot,
-                        kind=slot,
+            with self._db.transaction():
+                output_artifact_ids: list[str] = []
+                for slot, payload in res.output_payloads.items():
+                    row = self._db.query_one(
+                        "SELECT id, active_version FROM artifact WHERE run_id = ? AND stage_key = ? AND slot = ?",
+                        (run_id, stage_key, slot),
                     )
-                output_artifact_ids.append(artifact_id)
-                self._store.add_json_version(
-                    artifact_id=artifact_id,
-                    payload=payload,
-                    created_by_type="agent",
-                    created_by=stage_key,
-                    stage_run_id=stage_run_id,
-                    parents=parent_refs,
-                )
-                self._event_recorder.record(
-                    EventType.ARTIFACT_CREATED,
-                    run_id=run_id,
-                    stage_run_id=stage_run_id,
-                    artifact_id=artifact_id,
-                    trace_id=trace_id,
-                    actor=self._actor,
-                    payload={"slot": slot},
+                    if row is not None:
+                        artifact_id = row["id"]
+                        if stage_key == "S0" and int(row["active_version"]) > 0:
+                            output_artifact_ids.append(artifact_id)
+                            continue
+                    else:
+                        artifact_id = self._store.create_artifact(
+                            run_id=run_id,
+                            stage_key=stage_key,
+                            slot=slot,
+                            kind=slot,
+                        )
+                    output_artifact_ids.append(artifact_id)
+                    self._store.add_json_version(
+                        artifact_id=artifact_id,
+                        payload=payload,
+                        created_by_type="agent",
+                        created_by=stage_key,
+                        stage_run_id=stage_run_id,
+                        parents=parent_refs,
+                    )
+                    self._event_recorder.record(
+                        EventType.ARTIFACT_CREATED,
+                        run_id=run_id,
+                        stage_run_id=stage_run_id,
+                        artifact_id=artifact_id,
+                        trace_id=trace_id,
+                        actor=self._actor,
+                        payload={"slot": slot},
+                    )
+
+                self._db.execute(
+                    "UPDATE stage_run SET output_artifact_ids = ? WHERE id = ?",
+                    (json.dumps(output_artifact_ids), stage_run_id),
                 )
 
-            self._db.execute(
-                "UPDATE stage_run SET output_artifact_ids = ? WHERE id = ?",
-                (json.dumps(output_artifact_ids), stage_run_id),
-            )
+                if stage_def.gate_required:
+                    self._validate_transition_and_record(
+                        StageStatus.RUNNING,
+                        StageStatus.AWAITING_REVIEW,
+                        "succeed",
+                        run_id=run_id,
+                        stage_run_id=stage_run_id,
+                        trace_id=trace_id,
+                    )
+                    self._sr_repo.update_status(
+                        stage_run_id,
+                        StageStatus.AWAITING_REVIEW.value,
+                        finished=True,
+                    )
+                    self._event_recorder.record(
+                        EventType.STAGE_STATUS_CHANGED,
+                        run_id=run_id,
+                        stage_run_id=stage_run_id,
+                        trace_id=trace_id,
+                        actor=self._actor,
+                        payload={
+                            "old_status": StageStatus.RUNNING.value,
+                            "new_status": StageStatus.AWAITING_REVIEW.value,
+                        },
+                    )
+                else:
+                    self._validate_transition_and_record(
+                        StageStatus.RUNNING,
+                        StageStatus.AWAITING_REVIEW,
+                        "succeed",
+                        run_id=run_id,
+                        stage_run_id=stage_run_id,
+                        trace_id=trace_id,
+                    )
+                    self._sr_repo.update_status(
+                        stage_run_id,
+                        StageStatus.AWAITING_REVIEW.value,
+                    )
+                    self._event_recorder.record(
+                        EventType.STAGE_STATUS_CHANGED,
+                        run_id=run_id,
+                        stage_run_id=stage_run_id,
+                        trace_id=trace_id,
+                        actor=self._actor,
+                        payload={
+                            "old_status": StageStatus.RUNNING.value,
+                            "new_status": StageStatus.AWAITING_REVIEW.value,
+                        },
+                    )
+                    self._review.approve(stage_run_id, note="auto-approved (no gate)")
         except Exception as exc:
             with self._db.transaction():
                 validate_transition(StageStatus.RUNNING, StageStatus.FAILED, "fail")
@@ -252,44 +363,6 @@ class PipelineOrchestrator:
                     },
                 )
             raise
-
-        with self._db.transaction():
-            if stage_def.gate_required:
-                validate_transition(StageStatus.RUNNING, StageStatus.AWAITING_REVIEW, "succeed")
-                self._sr_repo.update_status(
-                    stage_run_id,
-                    StageStatus.AWAITING_REVIEW.value,
-                    finished=True,
-                )
-                self._event_recorder.record(
-                    EventType.STAGE_STATUS_CHANGED,
-                    run_id=run_id,
-                    stage_run_id=stage_run_id,
-                    trace_id=trace_id,
-                    actor=self._actor,
-                    payload={
-                        "old_status": StageStatus.RUNNING.value,
-                        "new_status": StageStatus.AWAITING_REVIEW.value,
-                    },
-                )
-            else:
-                validate_transition(StageStatus.RUNNING, StageStatus.AWAITING_REVIEW, "succeed")
-                self._sr_repo.update_status(
-                    stage_run_id,
-                    StageStatus.AWAITING_REVIEW.value,
-                )
-                self._event_recorder.record(
-                    EventType.STAGE_STATUS_CHANGED,
-                    run_id=run_id,
-                    stage_run_id=stage_run_id,
-                    trace_id=trace_id,
-                    actor=self._actor,
-                    payload={
-                        "old_status": StageStatus.RUNNING.value,
-                        "new_status": StageStatus.AWAITING_REVIEW.value,
-                    },
-                )
-                self._review.approve(stage_run_id, note="auto-approved (no gate)")
 
         return stage_run_id
 

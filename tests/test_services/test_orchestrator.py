@@ -426,3 +426,80 @@ def test_post_runner_persistence_failure_marks_stage_failed(
     assert sr["status"] == StageStatus.FAILED.value
     assert "disk write failed" in (sr["error"] or "")
 
+
+def test_create_run_preserves_user_brief(
+    orchestrator: PipelineOrchestrator,
+    project_id: str,
+    db: Database,
+    store: ArtifactStore,
+) -> None:
+    user_brief = {
+        "product_name": "FlowNote",
+        "target_audience": "college students",
+        "selling_points": ["voice transcription", "mind map summary"],
+        "duration_target_s": 30,
+    }
+    run_id = orchestrator.create_run(project_id, user_brief, auto_advance=True)
+
+    art_row = db.query_one(
+        "SELECT id, active_version FROM artifact WHERE run_id = ? AND stage_key = 'S0' AND slot = 'brief'",
+        (run_id,),
+    )
+    assert art_row is not None
+    assert art_row["active_version"] == 1
+
+    stored_brief = store.read_json(art_row["id"], int(art_row["active_version"]))
+    assert stored_brief == user_brief
+    assert "status" not in stored_brief or stored_brief.get("product_name") == "FlowNote"
+
+
+def test_failed_stage_retry_creates_next_attempt(
+    orchestrator: PipelineOrchestrator,
+    project_id: str,
+    db: Database,
+    store: ArtifactStore,
+) -> None:
+    brief = {"product_name": "FlowNote"}
+    run_id = orchestrator.create_run(project_id, brief, auto_advance=False)
+    orchestrator.run_stage(run_id, "S0")
+
+    from unittest.mock import patch
+
+    with patch.object(store, "add_json_version", side_effect=RuntimeError("temporary outage")):
+        with pytest.raises(RuntimeError):
+            orchestrator.run_stage(run_id, "S1")
+
+    sr_repo = StageRunRepo(db)
+    attempt1 = sr_repo.get_latest(run_id, "S1")
+    assert attempt1 is not None
+    assert attempt1["status"] == StageStatus.FAILED.value
+    assert attempt1["attempt"] == 1
+
+    # Retry the failed stage via run_stage
+    s1_new_id = orchestrator.run_stage(run_id, "S1")
+    attempt2 = sr_repo.get_latest(run_id, "S1")
+    assert attempt2 is not None
+    assert attempt2["attempt"] == 2
+    assert attempt2["id"] == s1_new_id
+    assert attempt2["status"] == StageStatus.AWAITING_REVIEW.value
+
+
+def test_illegal_transition_records_event(
+    orchestrator: PipelineOrchestrator,
+    project_id: str,
+    db: Database,
+) -> None:
+    brief = {"product_name": "FlowNote"}
+    run_id = orchestrator.create_run(project_id, brief, auto_advance=False)
+
+    # Trying to run S2 directly before S0 or S1 are approved
+    with pytest.raises(IllegalTransitionError):
+        orchestrator.run_stage(run_id, "S2")
+
+    events = EventRepo(db).list_for_run(run_id)
+    illegal_events = [e for e in events if e["type"] == EventType.ILLEGAL_TRANSITION]
+    assert len(illegal_events) >= 1
+    payload = json.loads(illegal_events[0]["payload"])
+    assert "current" in payload
+    assert "target" in payload
+

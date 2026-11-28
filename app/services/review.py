@@ -68,23 +68,63 @@ class ReviewService:
         artifacts = self._get_stage_artifacts(sr)
         return bool(artifacts) and all(int(a["active_version"]) > 0 for a in artifacts)
 
+    def _validate_transition_and_record(
+        self,
+        current: StageStatus | str,
+        target: StageStatus | str,
+        trigger: str,
+        run_id: str,
+        stage_run_id: str,
+        trace_id: str,
+        ctx: TransitionContext | None = None,
+    ) -> None:
+        try:
+            validate_transition(current, target, trigger, ctx)
+        except IllegalTransitionError as exc:
+            self._event_recorder.record(
+                EventType.ILLEGAL_TRANSITION,
+                run_id=run_id,
+                stage_run_id=stage_run_id,
+                trace_id=trace_id,
+                actor=self._actor,
+                payload={
+                    "current": exc.current,
+                    "target": exc.target,
+                    "trigger": exc.trigger,
+                    "message": str(exc),
+                },
+            )
+            raise
+
     def approve(self, stage_run_id: str, note: str = "") -> ReviewResult:
         with self._db.transaction():
             sr = self._sr_repo.get(stage_run_id)
             has_active = self._has_active_version(sr)
 
-            validate_transition(
+            self._validate_transition_and_record(
                 sr["status"],
                 StageStatus.APPROVED,
                 "approve",
-                TransitionContext(has_active_version=has_active),
+                run_id=sr["run_id"],
+                stage_run_id=stage_run_id,
+                trace_id=sr["trace_id"],
+                ctx=TransitionContext(has_active_version=has_active),
             )
 
             self._sr_repo.update_status(stage_run_id, StageStatus.APPROVED.value, finished=True)
+            artifacts = self._get_stage_artifacts(sr)
+            artifact_id: str | None = None
+            artifact_version: int | None = None
+            if artifacts:
+                artifact_id = artifacts[0]["id"]
+                artifact_version = int(artifacts[0]["active_version"])
+
             self._review_repo.create(
                 stage_run_id=stage_run_id,
                 actor=self._actor,
                 action="approve",
+                artifact_id=artifact_id,
+                artifact_version=artifact_version,
                 note=note or None,
             )
             self._event_recorder.record(
@@ -113,37 +153,91 @@ class ReviewService:
             sr = self._sr_repo.get(stage_run_id)
             current_stage_key = sr["stage_key"]
 
+            if isinstance(reason_code, str):
+                try:
+                    code_enum = RejectReasonCode(reason_code)
+                except ValueError as err:
+                    exc = IllegalTransitionError(
+                        f"Invalid reason code '{reason_code}'",
+                        current=sr["status"],
+                        target=StageStatus.REJECTED.value,
+                        trigger="reject",
+                    )
+                    self._event_recorder.record(
+                        EventType.ILLEGAL_TRANSITION,
+                        run_id=sr["run_id"],
+                        stage_run_id=stage_run_id,
+                        trace_id=sr["trace_id"],
+                        actor=self._actor,
+                        payload={
+                            "current": exc.current,
+                            "target": exc.target,
+                            "trigger": exc.trigger,
+                            "message": str(exc),
+                        },
+                    )
+                    raise exc from err
+            else:
+                code_enum = reason_code
+
             try:
                 current_def = StageRegistry.get(current_stage_key)
                 target_def = StageRegistry.get(rollback_to)
             except NotFoundError as err:
-                raise IllegalTransitionError(
+                exc = IllegalTransitionError(
                     f"Invalid stage key for rollback: {err}",
                     current=sr["status"],
                     target=StageStatus.REJECTED.value,
                     trigger="reject",
-                ) from err
+                )
+                self._event_recorder.record(
+                    EventType.ILLEGAL_TRANSITION,
+                    run_id=sr["run_id"],
+                    stage_run_id=stage_run_id,
+                    trace_id=sr["trace_id"],
+                    actor=self._actor,
+                    payload={
+                        "current": exc.current,
+                        "target": exc.target,
+                        "trigger": exc.trigger,
+                        "message": str(exc),
+                    },
+                )
+                raise exc from err
 
             if target_def.order >= current_def.order:
-                raise IllegalTransitionError(
+                exc = IllegalTransitionError(
                     f"Cannot rollback to stage '{rollback_to}' (order {target_def.order} >= {current_def.order})",
                     current=sr["status"],
                     target=StageStatus.REJECTED.value,
                     trigger="reject",
                 )
+                self._event_recorder.record(
+                    EventType.ILLEGAL_TRANSITION,
+                    run_id=sr["run_id"],
+                    stage_run_id=stage_run_id,
+                    trace_id=sr["trace_id"],
+                    actor=self._actor,
+                    payload={
+                        "current": exc.current,
+                        "target": exc.target,
+                        "trigger": exc.trigger,
+                        "message": str(exc),
+                    },
+                )
+                raise exc
 
-            validate_transition(
+            self._validate_transition_and_record(
                 sr["status"],
                 StageStatus.REJECTED,
                 "reject",
-                TransitionContext(rollback_to=rollback_to, reason_code=reason_code),
+                run_id=sr["run_id"],
+                stage_run_id=stage_run_id,
+                trace_id=sr["trace_id"],
+                ctx=TransitionContext(rollback_to=rollback_to, reason_code=code_enum),
             )
 
-            code_val = (
-                reason_code.value
-                if isinstance(reason_code, RejectReasonCode)
-                else str(reason_code)
-            )
+            code_val = code_enum.value
 
             self._sr_repo.update_status(
                 stage_run_id,
@@ -225,10 +319,13 @@ class ReviewService:
             artifact_id = row["id"]
             old_version = int(row["active_version"])
 
-            validate_transition(
+            self._validate_transition_and_record(
                 sr["status"],
                 StageStatus.AWAITING_REVIEW,
                 "edit",
+                run_id=run_id,
+                stage_run_id=stage_run_id,
+                trace_id=sr["trace_id"],
             )
 
             parent_rows = self._db.query(
@@ -300,11 +397,14 @@ class ReviewService:
             sr = self._sr_repo.get(stage_run_id)
             stage_key = sr["stage_key"]
 
-            validate_transition(
+            self._validate_transition_and_record(
                 sr["status"],
                 StageStatus.REJECTED,
                 "regenerate_requested",
-                TransitionContext(reason_code=RejectReasonCode.REGENERATE_REQUESTED),
+                run_id=sr["run_id"],
+                stage_run_id=stage_run_id,
+                trace_id=sr["trace_id"],
+                ctx=TransitionContext(reason_code=RejectReasonCode.REGENERATE_REQUESTED),
             )
 
             self._sr_repo.update_status(
