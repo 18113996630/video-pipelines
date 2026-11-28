@@ -80,23 +80,23 @@ tests/
   - `list(limit: int = 50) -> list[sqlite3.Row]`
   - `update_status(run_id: str, status: str) -> None`
 
-- [ ] **Step 1: 编写存储层仓储单测**
+- [x] **Step 1: 编写存储层仓储单测**
 
 在 `tests/test_storage.py` 中添加对 `StageRunRepo`、`ReviewRepo` 及 `RunRepo` 新增方法的测试用例，覆盖：
 1. 阶段运行创建、状态更新、多 attempt 递增。
 2. 审核记录落库与查询。
 3. Run 获取与状态更新。
 
-- [ ] **Step 2: 运行测试验证失败**
+- [x] **Step 2: 运行测试验证失败**
 
 运行: `uv run pytest tests/test_storage.py -k "stage_run or review"`
 预期: FAIL（类未定义或方法缺失）
 
-- [ ] **Step 3: 实现仓储方法**
+- [x] **Step 3: 实现仓储方法**
 
 在 `app/storage/repositories.py` 中实现 `StageRunRepo`、`ReviewRepo`，并在 `RunRepo` 中补充 `get`、`list`、`update_status`。
 
-- [ ] **Step 4: 运行测试验证通过**
+- [x] **Step 4: 运行测试验证通过**
 
 运行: `uv run pytest tests/test_storage.py`
 预期: PASS
@@ -119,25 +119,25 @@ tests/
 - `validate_transition(current: StageStatus, target: StageStatus, trigger: str, ctx: TransitionContext) -> None`
   (若非法，抛出 `IllegalTransitionError`)
 
-- [ ] **Step 1: 编写状态机 19 种合法转移与非法防护测试**
+- [x] **Step 1: 编写状态机 19 种合法转移与非法防护测试**
 
 在 `tests/test_state_machine.py` 中编写用例：
 1. 测试全部 19 种合法转移路径（表 8.1 每行一条）。
 2. 测试守卫条件拦截（如未通过 active version 不允许 approved、必填 rollback_to 缺失被拒等）。
 3. 测试未定义转移（如 pending 直接到 approved）抛出 `IllegalTransitionError`。
 
-- [ ] **Step 2: 运行测试验证失败**
+- [x] **Step 2: 运行测试验证失败**
 
 运行: `uv run pytest tests/test_state_machine.py`
 预期: FAIL（模块不存在）
 
-- [ ] **Step 3: 补充错误类型与事件类型，并实现状态机核心**
+- [x] **Step 3: 补充错误类型与事件类型，并实现状态机核心**
 
 1. 在 `app/core/errors.py` 中增加 `IllegalTransitionError(PipelineError)`。
 2. 在 `app/core/events.py` 中增加 `STAGE_STATUS_CHANGED`, `ILLEGAL_TRANSITION`, `STAGE_APPROVED`, `STAGE_REJECTED`, `STAGE_EDITED`, `STAGE_REGENERATE_REQUESTED`, `STALE_MARKED` 等事件类型。
 3. 在 `app/core/state_machine.py` 中实现完整的转移校验逻辑与守卫规则。
 
-- [ ] **Step 4: 运行测试验证通过**
+- [x] **Step 4: 运行测试验证通过**
 
 运行: `uv run pytest tests/test_state_machine.py`
 预期: PASS
@@ -161,23 +161,23 @@ tests/
 - `StageRegistry`: `get(key: str) -> StageDef`, `list_pipeline() -> list[StageDef]`, `get_downstream_keys(key: str) -> list[str]`
 - 内置 S0~S8 阶段（S0 Brief, S1 Creative, S2 Script, S3 Storyboard, S4 Media, S5 Compose, S6 QC, S7 Export, S8 Metrics[optional]），全部挂载轻量 Mock 占位 Runner（产生合法的最小 JSON 输出）。
 
-- [ ] **Step 1: 编写阶段注册与骨架测试**
+- [x] **Step 1: 编写阶段注册与骨架测试**
 
 在 `tests/test_stage_registry.py` 中测试：
 1. 注册表能正确自动发现并按 `order` 顺序加载 S0~S8。
 2. 校验每个阶段的输入依赖和输出槽位声明。
 3. 执行 Mock 占位 Runner，验证产出的 `StageResult` 格式合法。
 
-- [ ] **Step 2: 运行测试验证失败**
+- [x] **Step 2: 运行测试验证失败**
 
 运行: `uv run pytest tests/test_stage_registry.py`
 预期: FAIL
 
-- [ ] **Step 3: 实现阶段基础协议、注册表与 S0~S8 内置骨架**
+- [x] **Step 3: 实现阶段基础协议、注册表与 S0~S8 内置骨架**
 
 编写 `app/stages/base.py`、`app/stages/registry.py`、`app/stages/builtins.py`。
 
-- [ ] **Step 4: 运行测试验证通过**
+- [x] **Step 4: 运行测试验证通过**
 
 运行: `uv run pytest tests/test_stage_registry.py`
 预期: PASS
@@ -201,23 +201,23 @@ tests/
   - `cascade_stale(run_id: str, source_stage_key: str, actor: str) -> list[str]`
     (将受影响产物在 DB 中置 `is_stale=1`；将处于 `approved` 或 `awaiting_review` 的下游 StageRun 置为 `stale`；处于 `pending`/`failed`/`rejected` 的 StageRun 保持不变；记录 `STALE_MARKED` 审计事件)
 
-- [ ] **Step 1: 编写血缘追踪与 Stale 级联单测**
+- [x] **Step 1: 编写血缘追踪与 Stale 级联单测**
 
 在 `tests/test_lineage.py` 和 `tests/test_stale.py` 中构造多级血缘图（如 S0->S1->S2->S3）：
 1. 验证正向（下游）递归 CTE 能够准确找到全部直接和间接依赖。
 2. 验证预测影响面（preview）只读不写。
 3. 验证 `cascade_stale` 正确修改 DB 状态，并跳过未开始阶段。
 
-- [ ] **Step 2: 运行测试验证失败**
+- [x] **Step 2: 运行测试验证失败**
 
 运行: `uv run pytest tests/test_lineage.py tests/test_stale.py`
 预期: FAIL
 
-- [ ] **Step 3: 实现 LineageService**
+- [x] **Step 3: 实现 LineageService**
 
 在 `app/services/lineage.py` 中实现递归查询与级联状态变更逻辑。
 
-- [ ] **Step 4: 运行测试验证通过**
+- [x] **Step 4: 运行测试验证通过**
 
 运行: `uv run pytest tests/test_lineage.py tests/test_stale.py`
 预期: PASS
@@ -242,20 +242,20 @@ tests/
   - `regenerate(stage_run_id: str, feedback_text: str) -> ReviewResult`
     (标记当前阶段为 `rejected(reason=regenerate_requested)`；写 feedback；为本阶段创建新的 `pending` attempt 并注入 feedback 上下文)
 
-- [ ] **Step 1: 编写审核服务完整单元测试**
+- [x] **Step 1: 编写审核服务完整单元测试**
 
 在 `tests/test_services/test_review.py` 中编写针对 `approve`, `reject`, `edit`, `regenerate` 的场景测试，重点测试事务回滚、版本递增、事件产生及原因码检查。
 
-- [ ] **Step 2: 运行测试验证失败**
+- [x] **Step 2: 运行测试验证失败**
 
 运行: `uv run pytest tests/test_services/test_review.py`
 预期: FAIL
 
-- [ ] **Step 3: 实现 ReviewService**
+- [x] **Step 3: 实现 ReviewService**
 
 在 `app/services/review.py` 中编写四个核心审核方法。
 
-- [ ] **Step 4: 运行测试验证通过**
+- [x] **Step 4: 运行测试验证通过**
 
 运行: `uv run pytest tests/test_services/test_review.py`
 预期: PASS
@@ -279,7 +279,7 @@ tests/
   - `rerun_from(run_id: str, from_stage_key: str, actor: str) -> None`
     (沿血缘级联标记下游 stale；为 `from_stage_key` 创建新 attempt pending；若 auto_advance 则触发 `advance_run`)
 
-- [ ] **Step 1: 编写编排引擎单元测试**
+- [x] **Step 1: 编写编排引擎单元测试**
 
 在 `tests/test_services/test_orchestrator.py` 中测试：
 1. `create_run` 成功初始化。
@@ -287,16 +287,16 @@ tests/
 3. `auto_advance` 在审核通过后自动拉起下一个阶段，并准时暂停在下一个 `gate_required` 关卡。
 4. 上游未通过时调用 `run_stage` 被拒绝。
 
-- [ ] **Step 2: 运行测试验证失败**
+- [x] **Step 2: 运行测试验证失败**
 
 运行: `uv run pytest tests/test_services/test_orchestrator.py`
 预期: FAIL
 
-- [ ] **Step 3: 实现 PipelineOrchestrator**
+- [x] **Step 3: 实现 PipelineOrchestrator**
 
 在 `app/services/orchestrator.py` 中实现同步调度与推进逻辑。
 
-- [ ] **Step 4: 运行测试验证通过**
+- [x] **Step 4: 运行测试验证通过**
 
 运行: `uv run pytest tests/test_services/test_orchestrator.py`
 预期: PASS
@@ -322,20 +322,20 @@ tests/
 - `vp review regenerate <run_id> <stage_key> --feedback <text>`
 - `vp rerun <run_id> --from <stage_key>`
 
-- [ ] **Step 1: 编写 CLI 命令集成测试**
+- [x] **Step 1: 编写 CLI 命令集成测试**
 
 在 `tests/test_cli_orchestration.py` 中利用 `typer.testing.CliRunner` 测试全部命令行接口的调用、参数解析与标准输出格式。
 
-- [ ] **Step 2: 运行测试验证失败**
+- [x] **Step 2: 运行测试验证失败**
 
 运行: `uv run pytest tests/test_cli_orchestration.py`
 预期: FAIL（子命令未注册）
 
-- [ ] **Step 3: 在 `app/cli/main.py` 中注册并接入各服务**
+- [x] **Step 3: 在 `app/cli/main.py` 中注册并接入各服务**
 
 增加 `run_app`, `stage_app`, `review_app`, `rerun` 顶层命令，打通 CLI 到服务层的调用链。
 
-- [ ] **Step 4: 运行测试验证通过**
+- [x] **Step 4: 运行测试验证通过**
 
 运行: `uv run pytest tests/test_cli_orchestration.py`
 预期: PASS
@@ -359,16 +359,16 @@ tests/
   7. 重新通过 S0，流水线顺次向下重跑推进。
   8. 全程核对 `event` 表审计日志、`review` 操作记录与血缘表记录。
 
-- [ ] **Step 1: 编写端到端编排走查测试**
+- [x] **Step 1: 编写端到端编排走查测试**
 
 编写 `tests/test_e2e_orchestration.py`。
 
-- [ ] **Step 2: 运行全量测试套件**
+- [x] **Step 2: 运行全量测试套件**
 
 运行: `uv run pytest`
 预期: 现有测试 + M2 新增测试全绿（通过测试数预期由 148+ 增加至 200+）。
 
-- [ ] **Step 3: 更新进度文档 `docs/progress.md`**
+- [x] **Step 3: 更新进度文档 `docs/progress.md`**
 
 将 M2 状态更新为完成，记录交付物清单与实测数据。
 

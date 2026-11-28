@@ -71,7 +71,7 @@
 验证：
 
 - M2 单测与集成测试：`uv run pytest tests/test_e2e_orchestration.py tests/test_cli_orchestration.py tests/test_services tests/test_state_machine.py tests/test_stage_registry.py tests/test_lineage.py tests/test_stale.py tests/test_storage.py` → **133 passed** (1.02s)。
-- 全量套件测试：`uv run pytest -k "not test_mock_media and not test_mock_av and not test_base and not test_smoke"` → **259 passed, 17 deselected**。
+- 全量套件测试：`uv run pytest -k "not test_mock_media and not test_mock_av and not test_base and not test_smoke"` → **262 passed, 17 deselected**。
 - 端到端走查 CLI 命令实测全部通过，审计记录完全闭环。
 
 ---
