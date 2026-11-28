@@ -7,6 +7,8 @@ REPO_ROOT = Path(__file__).resolve().parent.parent.parent
 PROMPT_MARKERS = ["你是", "你的任务", "根据以下资料", "请输出", "禁止出现任何", "You are", "Your task"]
 EXPECTED_TEMPLATES = [
     ("common", "system", "v1"),
+    ("s0", "brief_complete", "v1"),
+    ("s1", "creative_directions", "v1"),
     ("s2", "script", "v1"),
     ("s3", "storyboard", "v1"),
     ("s3", "ui_negative", "v1"),

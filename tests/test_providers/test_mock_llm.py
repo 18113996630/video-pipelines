@@ -77,12 +77,26 @@ def manager() -> PromptManager:
     return PromptManager(PROMPTS_DIR)
 
 
-def render_script_prompt(manager: PromptManager, context: dict[str, Any]) -> str:
-    return manager.render("s2.script", "v1", {"context_json": json.dumps(context, ensure_ascii=False)}).text
+def render_script_prompt(manager: PromptManager, context: dict[str, Any], feedback_text: str = "") -> str:
+    return manager.render(
+        "s2.script",
+        "v1",
+        {
+            "context_json": json.dumps(context, ensure_ascii=False),
+            "feedback_text": feedback_text,
+        },
+    ).text
 
 
-def render_storyboard_prompt(manager: PromptManager, context: dict[str, Any]) -> str:
-    return manager.render("s3.storyboard", "v1", {"context_json": json.dumps(context, ensure_ascii=False)}).text
+def render_storyboard_prompt(manager: PromptManager, context: dict[str, Any], feedback_text: str = "") -> str:
+    return manager.render(
+        "s3.storyboard",
+        "v1",
+        {
+            "context_json": json.dumps(context, ensure_ascii=False),
+            "feedback_text": feedback_text,
+        },
+    ).text
 
 
 def test_deterministic_for_same_input(manager: PromptManager) -> None:

@@ -446,3 +446,122 @@ class ReviewService:
                 new_status=StageStatus.REJECTED,
                 new_stage_run_id=new_sr_id,
             )
+
+    def select_creative_option(self, run_id: str, selected_option_ids: list[str]) -> list[str]:
+        if not selected_option_ids or len(selected_option_ids) > 2:
+            raise ValueError("selected_option_ids must contain 1 or 2 option IDs")
+
+        with self._db.transaction():
+            s1_sr = self._sr_repo.get_latest(run_id, "S1")
+            if s1_sr is None or s1_sr["status"] != StageStatus.AWAITING_REVIEW.value:
+                curr_status = s1_sr["status"] if s1_sr else "none"
+                raise IllegalTransitionError(
+                    f"Stage S1 is not awaiting_review (current={curr_status})",
+                    current=curr_status,
+                    target=StageStatus.APPROVED.value,
+                    trigger="select",
+                )
+
+            s1_art = self._db.query_one(
+                "SELECT * FROM artifact WHERE run_id = ? AND stage_key = 'S1' AND slot = 'creative_angles'",
+                (run_id,),
+            )
+            if s1_art is None or int(s1_art["active_version"]) == 0:
+                raise NotFoundError("Creative angles artifact not found for S1")
+
+            payload = self._store.read_json(s1_art["id"], int(s1_art["active_version"]))
+            options = payload.get("options", [])
+            avail_ids = [opt.get("id") for opt in options]
+            for opt_id in selected_option_ids:
+                if opt_id not in avail_ids:
+                    raise ValueError(f"Option ID '{opt_id}' not found in creative options: {avail_ids}")
+
+            # 1. Update main run S1 with option 0
+            payload["selected_option_ids"] = [selected_option_ids[0]]
+            self._store.add_json_version(
+                artifact_id=s1_art["id"],
+                payload=payload,
+                created_by_type="human",
+                created_by=self._actor,
+                stage_run_id=s1_sr["id"],
+            )
+            self.approve(s1_sr["id"], note=f"Selected creative option {selected_option_ids[0]}")
+
+            if len(selected_option_ids) == 1:
+                return [run_id]
+
+            # 2. Dual select: Fork variant run B
+            from app.core.ids import new_trace_id
+            from app.storage.repositories import RunRepo
+
+            run_row = self._db.query_one("SELECT * FROM run WHERE id = ?", (run_id,))
+            run_repo = RunRepo(self._db)
+            run_b_id = run_repo.create(
+                project_id=run_row["project_id"],
+                auto_advance=bool(run_row["auto_advance"]),
+                variant_of_run_id=run_id,
+            )
+
+            # Copy S0 artifact to run B
+            s0_art = self._db.query_one(
+                "SELECT * FROM artifact WHERE run_id = ? AND stage_key = 'S0' AND slot = 'brief'",
+                (run_id,),
+            )
+            s0_b_art_id = self._store.create_artifact(
+                run_id=run_b_id,
+                stage_key="S0",
+                slot="brief",
+                kind=s0_art["kind"],
+            )
+            s0_raw_bytes = self._store.read_payload(s0_art["id"], int(s0_art["active_version"]))
+            self._store.add_version(
+                artifact_id=s0_b_art_id,
+                payload=s0_raw_bytes,
+                filename="payload.json",
+                created_by_type="system",
+                created_by="variant_fork",
+                parents=[ParentRef(parent_type="artifact", parent_id=s0_art["id"], parent_version=int(s0_art["active_version"]))],
+            )
+            sr_b_0 = self._sr_repo.create(
+                run_id=run_b_id,
+                stage_key="S0",
+                attempt=1,
+                trace_id=new_trace_id(),
+                output_artifact_ids=[s0_b_art_id],
+            )
+            self._sr_repo.update_status(sr_b_0, StageStatus.APPROVED.value, finished=True)
+
+            # Copy S1 artifact to run B with option 1
+            s1_b_art_id = self._store.create_artifact(
+                run_id=run_b_id,
+                stage_key="S1",
+                slot="creative_angles",
+                kind=s1_art["kind"],
+            )
+            payload_b = dict(payload)
+            payload_b["selected_option_ids"] = [selected_option_ids[1]]
+            self._store.add_json_version(
+                artifact_id=s1_b_art_id,
+                payload=payload_b,
+                created_by_type="system",
+                created_by="variant_fork",
+                parents=[ParentRef(parent_type="artifact", parent_id=s1_art["id"], parent_version=int(s1_art["active_version"]))],
+            )
+            sr_b_1 = self._sr_repo.create(
+                run_id=run_b_id,
+                stage_key="S1",
+                attempt=1,
+                trace_id=new_trace_id(),
+                output_artifact_ids=[s1_b_art_id],
+            )
+            self._sr_repo.update_status(sr_b_1, StageStatus.APPROVED.value, finished=True)
+
+            # Audit events
+            self._event_recorder.record(
+                EventType.RUN_CREATED,
+                run_id=run_b_id,
+                actor=self._actor,
+                payload={"variant_of_run_id": run_id, "selected_option": selected_option_ids[1]},
+            )
+
+            return [run_id, run_b_id]

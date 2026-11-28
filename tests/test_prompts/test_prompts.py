@@ -25,7 +25,11 @@ def test_render_ui_negative_text_and_hashes(manager: PromptManager) -> None:
 
 
 def test_render_injects_context_json(manager: PromptManager) -> None:
-    rendered = manager.render("s2.script", "v1", {"context_json": '{"brief":{"duration_target_s":30}}'})
+    rendered = manager.render(
+        "s2.script",
+        "v1",
+        {"context_json": '{"brief":{"duration_target_s":30}}', "feedback_text": ""},
+    )
     assert '{"brief":{"duration_target_s":30}}' in rendered.text
     assert "```json" in rendered.text
 

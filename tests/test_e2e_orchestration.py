@@ -379,7 +379,7 @@ def test_e2e_full_lifecycle_walkthrough_cli_and_auditing(
     assert s1_versions[0]["sha256"] != s1_versions[1]["sha256"]
 
     # S2 has both v1 (from attempt 1 before reject) and v2 (from attempt 2 after rerun)
-    s2_versions = [v for v in version_rows if v["stage_key"] == "S2"]
+    s2_versions = [v for v in version_rows if v["stage_key"] == "S2" and v["slot"] == "script"]
     assert len(s2_versions) == 2
     assert s2_versions[0]["version"] == 1
     assert s2_versions[1]["version"] == 2

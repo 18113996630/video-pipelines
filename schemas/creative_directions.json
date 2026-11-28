@@ -1,0 +1,100 @@
+{
+  "$defs": {
+    "CreativeOption": {
+      "properties": {
+        "hook_type": {
+          "enum": [
+            "pain_point",
+            "curiosity",
+            "contrast",
+            "number_shock",
+            "story",
+            "demo_first"
+          ],
+          "title": "Hook Type",
+          "type": "string"
+        },
+        "id": {
+          "title": "Id",
+          "type": "string"
+        },
+        "narrative_structure": {
+          "title": "Narrative Structure",
+          "type": "string"
+        },
+        "recommendation_reason": {
+          "default": "",
+          "title": "Recommendation Reason",
+          "type": "string"
+        },
+        "risk_notes": {
+          "items": {
+            "type": "string"
+          },
+          "title": "Risk Notes",
+          "type": "array"
+        },
+        "scene_ref": {
+          "anyOf": [
+            {
+              "type": "string"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": null,
+          "title": "Scene Ref"
+        },
+        "selling_point_refs": {
+          "items": {
+            "type": "string"
+          },
+          "minItems": 1,
+          "title": "Selling Point Refs",
+          "type": "array"
+        },
+        "target_emotion": {
+          "title": "Target Emotion",
+          "type": "string"
+        }
+      },
+      "required": [
+        "id",
+        "hook_type",
+        "narrative_structure",
+        "target_emotion",
+        "selling_point_refs"
+      ],
+      "title": "CreativeOption",
+      "type": "object"
+    }
+  },
+  "properties": {
+    "options": {
+      "items": {
+        "$ref": "#/$defs/CreativeOption"
+      },
+      "minItems": 1,
+      "title": "Options",
+      "type": "array"
+    },
+    "selected_option_ids": {
+      "items": {
+        "type": "string"
+      },
+      "title": "Selected Option Ids",
+      "type": "array"
+    },
+    "slot": {
+      "default": "creative_angles",
+      "title": "Slot",
+      "type": "string"
+    }
+  },
+  "required": [
+    "options"
+  ],
+  "title": "CreativeDirections",
+  "type": "object"
+}

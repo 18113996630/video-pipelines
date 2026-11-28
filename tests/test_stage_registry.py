@@ -69,7 +69,7 @@ def test_builtin_stage_properties() -> None:
             "gate_required": True,
             "optional": False,
             "input_keys": ["S1"],
-            "output_slots": ["script"],
+            "output_slots": ["script", "fact_check_report"],
         },
         "S3": {
             "order": 3,
@@ -158,7 +158,8 @@ def test_get_unknown_stage_raises_not_found_error() -> None:
 
 
 def test_placeholder_runners_produce_valid_payloads() -> None:
-    for stage in BUILTIN_STAGES:
+    placeholder_stages = [s for s in BUILTIN_STAGES if s.key in ("S4", "S5", "S6", "S7", "S8")]
+    for stage in placeholder_stages:
         ctx = _dummy_context(stage.key)
         result = stage.runner(ctx)
         assert isinstance(result, StageResult)

@@ -1,0 +1,81 @@
+{
+  "$defs": {
+    "FactCheckIssue": {
+      "properties": {
+        "evidence": {
+          "anyOf": [
+            {
+              "type": "string"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": null,
+          "title": "Evidence"
+        },
+        "message": {
+          "title": "Message",
+          "type": "string"
+        },
+        "rule_id": {
+          "title": "Rule Id",
+          "type": "string"
+        },
+        "segment_idx": {
+          "anyOf": [
+            {
+              "type": "integer"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": null,
+          "title": "Segment Idx"
+        },
+        "severity": {
+          "enum": [
+            "error",
+            "warn"
+          ],
+          "title": "Severity",
+          "type": "string"
+        }
+      },
+      "required": [
+        "severity",
+        "rule_id",
+        "message"
+      ],
+      "title": "FactCheckIssue",
+      "type": "object"
+    }
+  },
+  "properties": {
+    "issues": {
+      "items": {
+        "$ref": "#/$defs/FactCheckIssue"
+      },
+      "title": "Issues",
+      "type": "array"
+    },
+    "passed": {
+      "default": true,
+      "title": "Passed",
+      "type": "boolean"
+    },
+    "total_errors": {
+      "default": 0,
+      "title": "Total Errors",
+      "type": "integer"
+    },
+    "total_warnings": {
+      "default": 0,
+      "title": "Total Warnings",
+      "type": "integer"
+    }
+  },
+  "title": "FactCheckReport",
+  "type": "object"
+}

@@ -258,8 +258,10 @@ class PipelineOrchestrator:
                     if row is not None:
                         artifact_id = row["id"]
                         if stage_key == "S0" and int(row["active_version"]) > 0:
-                            output_artifact_ids.append(artifact_id)
-                            continue
+                            existing = self._store.read_json(artifact_id, int(row["active_version"]))
+                            if existing == payload:
+                                output_artifact_ids.append(artifact_id)
+                                continue
                     else:
                         artifact_id = self._store.create_artifact(
                             run_id=run_id,

@@ -1,0 +1,83 @@
+{
+  "properties": {
+    "audience_ref": {
+      "title": "Audience Ref",
+      "type": "string"
+    },
+    "duration_target_s": {
+      "default": 30.0,
+      "exclusiveMinimum": 0,
+      "title": "Duration Target S",
+      "type": "number"
+    },
+    "goal": {
+      "enum": [
+        "awareness",
+        "conversion",
+        "retention",
+        "event_promo"
+      ],
+      "title": "Goal",
+      "type": "string"
+    },
+    "language": {
+      "default": "zh-CN",
+      "title": "Language",
+      "type": "string"
+    },
+    "must_avoid": {
+      "items": {
+        "type": "string"
+      },
+      "title": "Must Avoid",
+      "type": "array"
+    },
+    "must_include": {
+      "items": {
+        "type": "string"
+      },
+      "title": "Must Include",
+      "type": "array"
+    },
+    "platform": {
+      "default": "douyin",
+      "title": "Platform",
+      "type": "string"
+    },
+    "primary_selling_point_refs": {
+      "items": {
+        "type": "string"
+      },
+      "maxItems": 3,
+      "minItems": 1,
+      "title": "Primary Selling Point Refs",
+      "type": "array"
+    },
+    "suggested_fields": {
+      "items": {
+        "type": "string"
+      },
+      "title": "Suggested Fields",
+      "type": "array"
+    },
+    "tone": {
+      "anyOf": [
+        {
+          "type": "string"
+        },
+        {
+          "type": "null"
+        }
+      ],
+      "default": null,
+      "title": "Tone"
+    }
+  },
+  "required": [
+    "goal",
+    "audience_ref",
+    "primary_selling_point_refs"
+  ],
+  "title": "Brief",
+  "type": "object"
+}

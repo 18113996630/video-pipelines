@@ -135,7 +135,64 @@ class Storyboard(BaseModel):
         return self
 
 
+class Brief(BaseModel):
+    goal: Literal["awareness", "conversion", "retention", "event_promo"]
+    audience_ref: str
+    primary_selling_point_refs: list[str] = Field(min_length=1, max_length=3)
+    duration_target_s: float = Field(default=30.0, gt=0)
+    platform: str = "douyin"
+    tone: str | None = None
+    must_include: list[str] = Field(default_factory=list)
+    must_avoid: list[str] = Field(default_factory=list)
+    language: str = "zh-CN"
+    suggested_fields: list[str] = Field(default_factory=list)
+
+
+class CreativeOption(BaseModel):
+    id: str
+    hook_type: Literal["pain_point", "curiosity", "contrast", "number_shock", "story", "demo_first"]
+    narrative_structure: str
+    target_emotion: str
+    risk_notes: list[str] = Field(default_factory=list)
+    selling_point_refs: list[str] = Field(min_length=1)
+    scene_ref: str | None = None
+    recommendation_reason: str = ""
+
+
+class CreativeDirections(BaseModel):
+    slot: str = "creative_angles"
+    options: list[CreativeOption] = Field(min_length=1)
+    selected_option_ids: list[str] = Field(default_factory=list)
+
+
+class FactCheckIssue(BaseModel):
+    severity: Literal["error", "warn"]
+    segment_idx: int | None = None
+    rule_id: str
+    message: str
+    evidence: str | None = None
+
+
+class FactCheckReport(BaseModel):
+    issues: list[FactCheckIssue] = Field(default_factory=list)
+    passed: bool = True
+    total_errors: int = 0
+    total_warnings: int = 0
+
+    @model_validator(mode="after")
+    def compute_summary(self) -> FactCheckReport:
+        errors = sum(1 for issue in self.issues if issue.severity == "error")
+        warnings = sum(1 for issue in self.issues if issue.severity == "warn")
+        self.total_errors = errors
+        self.total_warnings = warnings
+        self.passed = errors == 0
+        return self
+
+
 EXPORT_MODELS: dict[str, type[BaseModel]] = {
+    "brief": Brief,
+    "creative_directions": CreativeDirections,
+    "fact_check_report": FactCheckReport,
     "script": Script,
     "storyboard": Storyboard,
     "product_profile": ProductProfile,

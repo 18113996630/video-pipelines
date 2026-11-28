@@ -5,7 +5,12 @@ import pytest
 from pydantic import ValidationError
 
 from app.stages.models import (
+    Brief,
+    CreativeDirections,
+    CreativeOption,
     Cta,
+    FactCheckIssue,
+    FactCheckReport,
     Hook,
     Script,
     ScriptSegment,
@@ -144,6 +149,9 @@ def test_export_schemas_writes_all_models(tmp_path: Path) -> None:
     written = export_schemas(tmp_path)
     names = {path.stem for path in written}
     assert names == {
+        "brief",
+        "creative_directions",
+        "fact_check_report",
         "script",
         "storyboard",
         "product_profile",
@@ -158,3 +166,108 @@ def test_export_schemas_writes_all_models(tmp_path: Path) -> None:
     assert {"hook", "segments", "cta", "total_duration_s"} <= set(script_schema["properties"])
     storyboard_schema = json.loads((tmp_path / "storyboard.json").read_text(encoding="utf-8"))
     assert "shots" in storyboard_schema["properties"]
+
+
+def test_brief_validation() -> None:
+    valid_brief = Brief(
+        goal="awareness",
+        audience_ref="aud_pro",
+        primary_selling_point_refs=["sp_quick_capture"],
+        duration_target_s=30.0,
+        platform="douyin",
+    )
+    assert valid_brief.goal == "awareness"
+    assert valid_brief.language == "zh-CN"
+
+    # Invalid: empty primary_selling_point_refs
+    with pytest.raises(ValidationError):
+        Brief(
+            goal="conversion",
+            audience_ref="aud_pro",
+            primary_selling_point_refs=[],
+        )
+
+    # Invalid: > 3 selling points
+    with pytest.raises(ValidationError):
+        Brief(
+            goal="conversion",
+            audience_ref="aud_pro",
+            primary_selling_point_refs=["sp1", "sp2", "sp3", "sp4"],
+        )
+
+    # Invalid: duration <= 0
+    with pytest.raises(ValidationError):
+        Brief(
+            goal="conversion",
+            audience_ref="aud_pro",
+            primary_selling_point_refs=["sp1"],
+            duration_target_s=0,
+        )
+
+
+def test_creative_directions_validation() -> None:
+    valid_directions = CreativeDirections(
+        options=[
+            CreativeOption(
+                id="opt_1",
+                hook_type="pain_point",
+                narrative_structure="痛点-方案-号召",
+                target_emotion="共鸣",
+                selling_point_refs=["sp_quick_capture"],
+            )
+        ]
+    )
+    assert len(valid_directions.options) == 1
+    assert valid_directions.selected_option_ids == []
+
+    # Invalid: empty options
+    with pytest.raises(ValidationError):
+        CreativeDirections(options=[])
+
+    # Invalid: empty selling_point_refs in option
+    with pytest.raises(ValidationError):
+        CreativeOption(
+            id="opt_invalid",
+            hook_type="pain_point",
+            narrative_structure="结构",
+            target_emotion="共鸣",
+            selling_point_refs=[],
+        )
+
+
+def test_fact_check_report_summary() -> None:
+    # Passed with no issues
+    empty_report = FactCheckReport()
+    assert empty_report.passed is True
+    assert empty_report.total_errors == 0
+    assert empty_report.total_warnings == 0
+
+    # With warning only -> still passed
+    warn_report = FactCheckReport(
+        issues=[
+            FactCheckIssue(
+                severity="warn",
+                segment_idx=0,
+                rule_id="duration_deviation",
+                message="Duration deviation > 10%",
+            )
+        ]
+    )
+    assert warn_report.passed is True
+    assert warn_report.total_warnings == 1
+    assert warn_report.total_errors == 0
+
+    # With error -> passed is False
+    err_report = FactCheckReport(
+        issues=[
+            FactCheckIssue(
+                severity="error",
+                segment_idx=0,
+                rule_id="banned_word",
+                message="Found banned word",
+            )
+        ]
+    )
+    assert err_report.passed is False
+    assert err_report.total_errors == 1
+

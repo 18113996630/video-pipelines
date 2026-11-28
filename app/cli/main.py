@@ -271,7 +271,12 @@ def provider_smoke(
         start_rowid = database.query_one("SELECT COALESCE(MAX(rowid), 0) AS mark FROM model_call")["mark"]
 
         script_prompt = prompts.render(
-            "s2.script", "v1", {"context_json": canonical_json_bytes(_smoke_script_context(settings, library)).decode("utf-8")}
+            "s2.script",
+            "v1",
+            {
+                "context_json": canonical_json_bytes(_smoke_script_context(settings, library)).decode("utf-8"),
+                "feedback_text": "",
+            },
         )
         llm = registry.get("llm")
         script_context = CallContext(stage_key="SMOKE", trace_id=trace_id, prompt=script_prompt)
@@ -285,7 +290,10 @@ def provider_smoke(
         storyboard_prompt = prompts.render(
             "s3.storyboard",
             "v1",
-            {"context_json": canonical_json_bytes(_smoke_storyboard_context(settings, library, script)).decode("utf-8")},
+            {
+                "context_json": canonical_json_bytes(_smoke_storyboard_context(settings, library, script)).decode("utf-8"),
+                "feedback_text": "",
+            },
         )
         storyboard_response = llm.complete(
             storyboard_prompt.text,
@@ -821,6 +829,51 @@ def review_regenerate(
             typer.echo(f"auto advanced stages: {', '.join(advanced)}")
     except PipelineError as exc:
         typer.echo(f"请求重新生成失败: {exc}", err=True)
+        raise typer.Exit(code=1)
+    finally:
+        database.close()
+
+
+@review_app.command("select")
+def review_select(
+    ctx: typer.Context,
+    run_id: str = typer.Argument(..., help="Run ID"),
+    stage_key: str = typer.Argument(..., help="Stage Key (必须为 S1)"),
+    option: list[str] = typer.Option(..., "--option", "-o", help="选定的创意方向 ID (最多选2个)"),
+) -> None:
+    if stage_key != "S1":
+        typer.echo(f"select 命令仅适用于 S1 阶段创意方向选择，当前为 {stage_key}", err=True)
+        raise typer.Exit(code=1)
+
+    settings = _settings(ctx)
+    try:
+        database = _database(settings)
+    except PipelineError as exc:
+        typer.echo(f"初始化数据库失败: {exc}", err=True)
+        raise typer.Exit(code=1)
+
+    try:
+        store, blobs, lineage, review, orchestrator = _services(settings, database)
+        run_ids = review.select_creative_option(run_id, option)
+        if len(run_ids) == 1:
+            typer.echo(f"selected option {option[0]} for run {run_id}")
+            run = RunRepo(database).get(run_id)
+            if bool(run["auto_advance"]):
+                advanced = orchestrator.advance_run(run_id)
+                if advanced:
+                    typer.echo(f"auto advanced stages: {', '.join(advanced)}")
+        else:
+            typer.echo(
+                f"selected option {option[0]} for run {run_ids[0]}, branched variant run {run_ids[1]} with option {option[1]}"
+            )
+            for rid in run_ids:
+                run = RunRepo(database).get(rid)
+                if bool(run["auto_advance"]):
+                    advanced = orchestrator.advance_run(rid)
+                    if advanced:
+                        typer.echo(f"run {rid} auto advanced stages: {', '.join(advanced)}")
+    except PipelineError as exc:
+        typer.echo(f"选择创意方向失败: {exc}", err=True)
         raise typer.Exit(code=1)
     finally:
         database.close()

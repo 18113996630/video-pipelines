@@ -2,6 +2,10 @@ from __future__ import annotations
 
 from app.stages.base import StageContext, StageDef, StageResult, StageRunner
 from app.stages.registry import register_stage
+from app.stages.s0_brief import s0_brief_runner
+from app.stages.s1_creative import s1_creative_runner
+from app.stages.s2_script import s2_script_runner
+from app.stages.s3_storyboard import s3_storyboard_runner
 
 
 def _make_placeholder_runner(stage_key: str, output_slots: list[str]) -> StageRunner:
@@ -41,7 +45,7 @@ BUILTIN_STAGES: tuple[StageDef, ...] = (
         optional=False,
         input_keys=[],
         output_slots=["brief"],
-        runner=_make_placeholder_runner("S0", ["brief"]),
+        runner=s0_brief_runner,
     ),
     StageDef(
         key="S1",
@@ -51,7 +55,7 @@ BUILTIN_STAGES: tuple[StageDef, ...] = (
         optional=False,
         input_keys=["S0"],
         output_slots=["creative_angles"],
-        runner=_make_placeholder_runner("S1", ["creative_angles"]),
+        runner=s1_creative_runner,
     ),
     StageDef(
         key="S2",
@@ -60,8 +64,8 @@ BUILTIN_STAGES: tuple[StageDef, ...] = (
         gate_required=True,
         optional=False,
         input_keys=["S1"],
-        output_slots=["script"],
-        runner=_make_placeholder_runner("S2", ["script"]),
+        output_slots=["script", "fact_check_report"],
+        runner=s2_script_runner,
     ),
     StageDef(
         key="S3",
@@ -71,7 +75,7 @@ BUILTIN_STAGES: tuple[StageDef, ...] = (
         optional=False,
         input_keys=["S2"],
         output_slots=["storyboard"],
-        runner=_make_placeholder_runner("S3", ["storyboard"]),
+        runner=s3_storyboard_runner,
     ),
     StageDef(
         key="S4",
