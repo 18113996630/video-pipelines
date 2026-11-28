@@ -25,6 +25,8 @@ class EventType:
     EXPORT = "export"
     METRIC_INGEST = "metric_ingest"
     ASSET_IMPORTED = "asset_imported"
+    RUN_CREATED = "run_created"
+    RUN_COMPLETED = "run_completed"
 
 
 class EventRecorder:

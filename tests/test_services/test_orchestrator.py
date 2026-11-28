@@ -1,0 +1,355 @@
+from __future__ import annotations
+
+import json
+from pathlib import Path
+from typing import Any
+
+import pytest
+
+from app.core.config import Settings
+from app.core.errors import IllegalTransitionError, NotFoundError
+from app.core.events import EventType
+from app.core.state_machine import RunStatus, StageStatus
+from app.services.lineage import LineageService
+from app.services.orchestrator import PipelineOrchestrator
+from app.services.review import ReviewService
+from app.stages.base import StageContext, StageDef, StageResult
+from app.stages.registry import StageRegistry
+from app.storage.artifact_store import ArtifactStore
+from app.storage.blob_store import BlobStore
+from app.storage.db import Database
+from app.storage.repositories import EventRepo, ReviewRepo, RunRepo, StageRunRepo
+
+
+@pytest.fixture(autouse=True)
+def reset_registry() -> None:
+    StageRegistry.reset()
+    yield
+    StageRegistry.reset()
+
+
+@pytest.fixture()
+def blobs(tmp_path: Path) -> BlobStore:
+    return BlobStore(tmp_path / "blobs")
+
+
+@pytest.fixture()
+def settings() -> Settings:
+    return Settings()
+
+
+@pytest.fixture()
+def lineage_svc(db: Database, store: ArtifactStore) -> LineageService:
+    return LineageService(db, store)
+
+
+@pytest.fixture()
+def review_svc(db: Database, store: ArtifactStore, lineage_svc: LineageService) -> ReviewService:
+    return ReviewService(db=db, artifact_store=store, lineage=lineage_svc, actor="reviewer")
+
+
+@pytest.fixture()
+def orchestrator(
+    settings: Settings,
+    db: Database,
+    store: ArtifactStore,
+    blobs: BlobStore,
+    review_svc: ReviewService,
+    lineage_svc: LineageService,
+) -> PipelineOrchestrator:
+    return PipelineOrchestrator(
+        settings=settings,
+        db=db,
+        artifact_store=store,
+        blobs=blobs,
+        review=review_svc,
+        lineage=lineage_svc,
+        actor="orchestrator",
+    )
+
+
+def test_create_run_without_auto_advance(
+    orchestrator: PipelineOrchestrator,
+    project_id: str,
+    db: Database,
+    store: ArtifactStore,
+) -> None:
+    brief = {"product_name": "FlowNote", "target_audience": "students"}
+    run_id = orchestrator.create_run(project_id, brief, auto_advance=False)
+
+    run = RunRepo(db).get(run_id)
+    assert run["project_id"] == project_id
+    assert run["status"] == RunStatus.ACTIVE.value
+    assert int(run["auto_advance"]) == 0
+
+    art_row = db.query_one(
+        "SELECT * FROM artifact WHERE run_id = ? AND stage_key = 'S0' AND slot = 'brief'",
+        (run_id,),
+    )
+    assert art_row is not None
+    assert art_row["kind"] == "brief"
+    assert int(art_row["active_version"]) == 1
+
+    loaded_brief = store.read_json(art_row["id"], 1)
+    assert loaded_brief == brief
+
+    sr = StageRunRepo(db).get_latest(run_id, "S0")
+    assert sr is not None
+    assert sr["attempt"] == 1
+    assert sr["status"] == StageStatus.PENDING.value
+
+    events = EventRepo(db).list_for_run(run_id)
+    created_events = [e for e in events if e["type"] == EventType.RUN_CREATED]
+    assert len(created_events) == 1
+    assert created_events[0]["run_id"] == run_id
+
+
+def test_run_stage_s0_auto_approves(
+    orchestrator: PipelineOrchestrator,
+    project_id: str,
+    db: Database,
+    store: ArtifactStore,
+) -> None:
+    brief = {"product_name": "FlowNote"}
+    run_id = orchestrator.create_run(project_id, brief, auto_advance=False)
+
+    sr_id = orchestrator.run_stage(run_id, "S0")
+    assert sr_id is not None
+
+    sr = StageRunRepo(db).get(sr_id)
+    assert sr["status"] == StageStatus.APPROVED.value
+    assert sr["finished_at"] is not None
+
+    reviews = ReviewRepo(db).list_for_stage_run(sr_id)
+    assert len(reviews) == 1
+    assert reviews[0]["action"] == "approve"
+    assert "auto-approved" in (reviews[0]["note"] or "")
+
+    events = EventRepo(db).list_for_run(run_id)
+    approved_events = [e for e in events if e["type"] == EventType.STAGE_APPROVED]
+    assert len(approved_events) == 1
+    assert approved_events[0]["stage_run_id"] == sr_id
+
+
+def test_run_stage_s1_pauses_at_awaiting_review(
+    orchestrator: PipelineOrchestrator,
+    project_id: str,
+    db: Database,
+    store: ArtifactStore,
+) -> None:
+    brief = {"product_name": "FlowNote"}
+    run_id = orchestrator.create_run(project_id, brief, auto_advance=False)
+    orchestrator.run_stage(run_id, "S0")
+
+    s1_sr_id = orchestrator.run_stage(run_id, "S1")
+    sr = StageRunRepo(db).get(s1_sr_id)
+    assert sr["status"] == StageStatus.AWAITING_REVIEW.value
+    assert sr["finished_at"] is not None
+
+    art_row = db.query_one(
+        "SELECT * FROM artifact WHERE run_id = ? AND stage_key = 'S1' AND slot = 'creative_angles'",
+        (run_id,),
+    )
+    assert art_row is not None
+    assert int(art_row["active_version"]) == 1
+
+    parents = store.trace_upstream(art_row["id"], 1)
+    s0_art = db.query_one(
+        "SELECT * FROM artifact WHERE run_id = ? AND stage_key = 'S0' AND slot = 'brief'",
+        (run_id,),
+    )
+    assert s0_art is not None
+    assert any(p.parent_id == s0_art["id"] for p in parents)
+
+
+def test_upstream_guard_fails_when_upstream_not_approved(
+    orchestrator: PipelineOrchestrator,
+    project_id: str,
+) -> None:
+    brief = {"product_name": "FlowNote"}
+    run_id = orchestrator.create_run(project_id, brief, auto_advance=False)
+    orchestrator.run_stage(run_id, "S0")
+    orchestrator.run_stage(run_id, "S1")
+
+    # S1 is currently awaiting_review (not approved). Running S2 must fail.
+    with pytest.raises(IllegalTransitionError) as exc_info:
+        orchestrator.run_stage(run_id, "S2")
+    assert "upstream not approved or stale" in str(exc_info.value)
+
+
+def test_create_run_with_auto_advance_executes_s0_and_pauses_at_s1(
+    orchestrator: PipelineOrchestrator,
+    project_id: str,
+    db: Database,
+) -> None:
+    brief = {"product_name": "FlowNote"}
+    run_id = orchestrator.create_run(project_id, brief, auto_advance=True)
+
+    sr_repo = StageRunRepo(db)
+    s0_sr = sr_repo.get_latest(run_id, "S0")
+    assert s0_sr is not None
+    assert s0_sr["status"] == StageStatus.APPROVED.value
+
+    s1_sr = sr_repo.get_latest(run_id, "S1")
+    assert s1_sr is not None
+    assert s1_sr["status"] == StageStatus.AWAITING_REVIEW.value
+
+    s2_sr = sr_repo.get_latest(run_id, "S2")
+    assert s2_sr is None
+
+
+def test_approving_s1_triggers_advance_run_which_runs_s2_and_pauses(
+    orchestrator: PipelineOrchestrator,
+    project_id: str,
+    db: Database,
+    review_svc: ReviewService,
+) -> None:
+    brief = {"product_name": "FlowNote"}
+    run_id = orchestrator.create_run(project_id, brief, auto_advance=True)
+
+    sr_repo = StageRunRepo(db)
+    s1_sr = sr_repo.get_latest(run_id, "S1")
+    assert s1_sr is not None
+    assert s1_sr["status"] == StageStatus.AWAITING_REVIEW.value
+
+    # Approve S1
+    review_svc.approve(s1_sr["id"], note="approved S1")
+    assert sr_repo.get(s1_sr["id"])["status"] == StageStatus.APPROVED.value
+
+    # Now advance run
+    executed = orchestrator.advance_run(run_id)
+    assert executed == ["S2"]
+
+    s2_sr = sr_repo.get_latest(run_id, "S2")
+    assert s2_sr is not None
+    assert s2_sr["status"] == StageStatus.AWAITING_REVIEW.value
+
+    s3_sr = sr_repo.get_latest(run_id, "S3")
+    assert s3_sr is None
+
+
+def test_rerun_from_cascades_stale_and_auto_advances(
+    orchestrator: PipelineOrchestrator,
+    project_id: str,
+    db: Database,
+    review_svc: ReviewService,
+) -> None:
+    brief = {"product_name": "FlowNote"}
+    run_id = orchestrator.create_run(project_id, brief, auto_advance=True)
+
+    sr_repo = StageRunRepo(db)
+    s1_sr = sr_repo.get_latest(run_id, "S1")
+    assert s1_sr is not None
+    review_svc.approve(s1_sr["id"])
+
+    orchestrator.advance_run(run_id)
+    s2_sr = sr_repo.get_latest(run_id, "S2")
+    assert s2_sr is not None
+    review_svc.approve(s2_sr["id"])
+
+    orchestrator.advance_run(run_id)
+    s3_sr = sr_repo.get_latest(run_id, "S3")
+    assert s3_sr is not None
+    assert s3_sr["status"] == StageStatus.AWAITING_REVIEW.value
+
+    # Rerun from S1
+    orchestrator.rerun_from(run_id, "S1", actor="alice")
+
+    # Downstream S2 should be marked stale
+    s2_latest = sr_repo.get_latest(run_id, "S2")
+    assert s2_latest is not None
+    assert s2_latest["status"] == StageStatus.STALE.value
+
+    # S1 should have attempt 2, which ran and stopped at awaiting_review
+    s1_latest = sr_repo.get_latest(run_id, "S1")
+    assert s1_latest is not None
+    assert s1_latest["attempt"] == 2
+    assert s1_latest["status"] == StageStatus.AWAITING_REVIEW.value
+
+
+def test_run_stage_fails_if_upstream_is_stale(
+    orchestrator: PipelineOrchestrator,
+    project_id: str,
+    db: Database,
+    review_svc: ReviewService,
+    store: ArtifactStore,
+) -> None:
+    brief = {"product_name": "FlowNote"}
+    run_id = orchestrator.create_run(project_id, brief, auto_advance=True)
+
+    sr_repo = StageRunRepo(db)
+    s1_sr = sr_repo.get_latest(run_id, "S1")
+    assert s1_sr is not None
+    review_svc.approve(s1_sr["id"])
+
+    # Mark S1 artifact as stale manually
+    art_row = db.query_one(
+        "SELECT id FROM artifact WHERE run_id = ? AND stage_key = 'S1'",
+        (run_id,),
+    )
+    assert art_row is not None
+    store.mark_stale(art_row["id"], stale=True)
+
+    with pytest.raises(IllegalTransitionError) as exc_info:
+        orchestrator.run_stage(run_id, "S2")
+    assert "upstream not approved or stale" in str(exc_info.value)
+
+
+def test_advance_run_completes_when_all_stages_approved(
+    orchestrator: PipelineOrchestrator,
+    project_id: str,
+    db: Database,
+    review_svc: ReviewService,
+) -> None:
+    brief = {"product_name": "FlowNote"}
+    run_id = orchestrator.create_run(project_id, brief, auto_advance=True)
+    sr_repo = StageRunRepo(db)
+
+    stages = StageRegistry.list_pipeline()
+    for stage in stages:
+        sr = sr_repo.get_latest(run_id, stage.key)
+        if sr is not None and sr["status"] == StageStatus.AWAITING_REVIEW.value:
+            review_svc.approve(sr["id"])
+            orchestrator.advance_run(run_id)
+
+    run = RunRepo(db).get(run_id)
+    assert run["status"] == RunStatus.COMPLETED.value
+
+    events = EventRepo(db).list_for_run(run_id)
+    completed_events = [e for e in events if e["type"] == EventType.RUN_COMPLETED]
+    assert len(completed_events) == 1
+
+
+def test_stage_execution_failure_sets_status_failed(
+    orchestrator: PipelineOrchestrator,
+    project_id: str,
+    db: Database,
+) -> None:
+    def broken_runner(ctx: StageContext) -> StageResult:
+        raise RuntimeError("simulated model provider explosion")
+
+    StageRegistry.register(
+        StageDef(
+            key="S1",
+            order=1,
+            name="Broken Stage",
+            gate_required=True,
+            optional=False,
+            input_keys=["S0"],
+            output_slots=["creative_angles"],
+            runner=broken_runner,
+        )
+    )
+
+    brief = {"product_name": "FlowNote"}
+    run_id = orchestrator.create_run(project_id, brief, auto_advance=False)
+    orchestrator.run_stage(run_id, "S0")
+
+    with pytest.raises(RuntimeError) as exc_info:
+        orchestrator.run_stage(run_id, "S1")
+    assert "simulated model provider explosion" in str(exc_info.value)
+
+    sr = StageRunRepo(db).get_latest(run_id, "S1")
+    assert sr is not None
+    assert sr["status"] == StageStatus.FAILED.value
+    assert "simulated model provider explosion" in (sr["error"] or "")
