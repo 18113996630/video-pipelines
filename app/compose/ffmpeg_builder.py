@@ -13,13 +13,15 @@ from app.stages.models import ComposePlan, OverlaySpec, TimelineItem
 
 
 def _escape_filter_value(value: str) -> str:
-    """Escape single quotes for FFmpeg single-quoted `'...'` filter option values.
+    """Escape a value for two-pass FFmpeg `-filter_complex` single-quoted `'...'` options.
 
-    Inside `'...'`, FFmpeg's `av_get_token` treats backslashes, colons, commas,
-    brackets, and semicolons literally; only `'` terminates quoting, so each
-    literal apostrophe is encoded via the close-escape-reopen pattern `'\\''`.
+    Pass 1 (`parse_filter`) strips outer `'...'` while treating `\\` literally, and
+    evaluates `\\\\` / `\\'` outside `'...'`. Pass 2 (`av_opt_set_from_string`)
+    parses options with `av_get_token(..., ":")`, where `\\`, `:`, and `'` are
+    special. Escaping `\\` -> `\\\\`, `:` -> `\\:`, and `'` -> `'\\\\\\''` produces
+    exact round-trips across both passes.
     """
-    return value.replace("'", "'\\''")
+    return value.replace("\\", "\\\\").replace(":", "\\:").replace("'", "'\\\\\\''")
 
 
 def _find_overlay(plan: ComposePlan, kind: str) -> OverlaySpec | None:
@@ -211,7 +213,7 @@ def build_ffmpeg_args(
 
     # Hard subtitles
     escaped_ass = _escape_filter_value(plan.subtitle_ass_path)
-    filters.append(f"{cur_v}ass='{escaped_ass}'[v_sub]")
+    filters.append(f"{cur_v}ass=filename='{escaped_ass}'[v_sub]")
     cur_v = "[v_sub]"
 
     # Brand logo overlay

@@ -614,54 +614,80 @@ def test_ffmpeg_builder_final_vs_preview_and_filters(tmp_path: Path, monkeypatch
     assert "drawtext=" in fc_final  # CTA drawtext
     assert "between(t," in fc_final
     assert "-stream_loop" in final_args  # loop for s1 & bgm
-    assert "ass=" in fc_final
-    # Single-quoted FFmpeg options use '\\'' for apostrophes and preserve colons literally inside quotes
-    assert "subtitles'\\''colon:1.ass'" in fc_final
-    assert "\\:" not in fc_final
+    assert "ass=filename=" in fc_final
+    # Two-pass FFmpeg single-quoted escaping: \\ -> \\\\, : -> \\:, ' -> '\\\\\\''
+    assert "subtitles'\\\\\\''colon\\:1.ass'" in fc_final
 
 
-def _simulate_av_get_token(token_str: str) -> str:
-    """Minimal Python equivalent of FFmpeg av_get_token single-quote/backslash unescaping."""
+def _av_get_token(buf: str, start: int, term: str) -> tuple[str, int]:
+    """Faithful Python port of FFmpeg libavutil/avstring.c av_get_token."""
     out: list[str] = []
     in_single_quote = False
-    i = 0
-    while i < len(token_str):
-        ch = token_str[i]
-        if ch == "\\" and not in_single_quote and i + 1 < len(token_str):
-            out.append(token_str[i + 1])
-            i += 2
-        elif ch == "'":
+    i = start
+    while i < len(buf):
+        ch = buf[i]
+        if ch == "'":
             in_single_quote = not in_single_quote
             i += 1
+        elif not in_single_quote and ch == "\\" and i + 1 < len(buf):
+            out.append(buf[i + 1])
+            i += 2
+        elif not in_single_quote and ch in term:
+            break
         else:
             out.append(ch)
             i += 1
-    assert not in_single_quote, f"Unclosed single quote in FFmpeg token: {token_str!r}"
-    return "".join(out)
+    assert not in_single_quote, f"Unclosed single quote in FFmpeg token: {buf[start:]!r}"
+    return "".join(out), i
+
+
+def _parse_two_pass_filter_options(fc: str, prefix: str) -> dict[str, str]:
+    """Run Pass 1 (parse_filter) and Pass 2 (av_opt_set_from_string) on a filter node."""
+    start = fc.index(prefix)
+    # Advance past leading [input_pad] labels so Pass 1 reads `<filter_name>=<args>`.
+    while start < len(fc) and fc[start] == "[":
+        start = fc.index("]", start) + 1
+    # Pass 1: parse_filter splits on [],;\n
+    pass1_filter, end_idx = _av_get_token(fc, start, "[],;\n")
+    assert end_idx == len(fc) or fc[end_idx] in "[],;\n"
+    _, _, args_str = pass1_filter.partition("=")
+
+    # Pass 2: av_opt_set_from_string splits key=val on :
+    options: dict[str, str] = {}
+    i = 0
+    while i < len(args_str):
+        key, i = _av_get_token(args_str, i, "=:")
+        assert i < len(args_str) and args_str[i] == "=", f"Expected '=' after option key {key!r} in {args_str!r}"
+        val, i = _av_get_token(args_str, i + 1, ":")
+        options[key] = val
+        if i < len(args_str):
+            assert args_str[i] == ":"
+            i += 1
+    return options
 
 
 def test_ffmpeg_builder_apostrophe_escaping_in_ass_cta_font_and_watermark(
     tmp_path: Path, monkeypatch: pytest.MonkeyPatch
 ) -> None:
     monkeypatch.setattr("app.compose.ffmpeg_builder.resolve_ffmpeg", lambda _: "ffmpeg")
+    ass_name = "sub'title: [1], a;b.ass"
     settings, plan = _build_sample_plan(
-        tmp_path, with_bgm=False, with_phone_frame=False, transition="cut", ass_name="sub'title:v1.ass"
+        tmp_path, with_bgm=False, with_phone_frame=False, transition="cut", ass_name=ass_name
     )
+
+    cta_text = "Try FlowNote's AI: 100% [fast], a\\b; ok"
+    font_name = "Brand'Sans: Bold"
+    wm_text = "User's PREVIEW: [v1], a\\b; ok"
 
     updated_overlays = []
     for ov in plan.overlays:
         if ov.kind == "cta":
             updated_overlays.append(
-                ov.model_copy(
-                    update={
-                        "text": "Try FlowNote's AI!",
-                        "style": {**ov.style, "font": "Brand'Sans"},
-                    }
-                )
+                ov.model_copy(update={"text": cta_text, "style": {**ov.style, "font": font_name}})
             )
         elif ov.kind == "watermark":
             updated_overlays.append(
-                ov.model_copy(update={"style": {**ov.style, "font": "Brand'Sans"}})
+                ov.model_copy(update={"style": {**ov.style, "font": font_name}})
             )
         else:
             updated_overlays.append(ov)
@@ -671,24 +697,23 @@ def test_ffmpeg_builder_apostrophe_escaping_in_ass_cta_font_and_watermark(
         plan_mod,
         tmp_path / "preview.mp4",
         crf=settings.output.crf_preview,
-        watermark_text="User's PREVIEW: v1",
+        watermark_text=wm_text,
         settings=settings,
     )
     fc = args[args.index("-filter_complex") + 1]
 
-    ass_match = re.search(r"ass=('(?:[^'\\]|'\\''|\\.)*')", fc)
-    assert ass_match is not None
-    assert _simulate_av_get_token(ass_match.group(1)) == plan_mod.subtitle_ass_path
+    ass_opts = _parse_two_pass_filter_options(fc, "ass=filename=")
+    assert ass_opts["filename"] == plan_mod.subtitle_ass_path
 
-    cta_match = re.search(r"drawtext=text=('(?:[^']|'\\'')*'):font=('(?:[^']|'\\'')*'):fontsize=44", fc)
-    assert cta_match is not None
-    assert _simulate_av_get_token(cta_match.group(1)) == "Try FlowNote's AI!"
-    assert _simulate_av_get_token(cta_match.group(2)) == "Brand'Sans"
+    cta_opts = _parse_two_pass_filter_options(fc, "[v_ctabox]drawtext=")[
+        "text"
+    ], _parse_two_pass_filter_options(fc, "[v_ctabox]drawtext=")["font"]
+    assert cta_opts == (cta_text, font_name)
 
-    wm_match = re.search(r"drawtext=text=('(?:[^']|'\\'')*'):font=('(?:[^']|'\\'')*'):fontsize=36", fc)
-    assert wm_match is not None
-    assert _simulate_av_get_token(wm_match.group(1)) == "User's PREVIEW: v1"
-    assert _simulate_av_get_token(wm_match.group(2)) == "Brand'Sans"
+    wm_prefix = "[v_cta]drawtext="
+    wm_opts = _parse_two_pass_filter_options(fc, wm_prefix)
+    assert wm_opts["text"] == wm_text
+    assert wm_opts["font"] == font_name
 
 
 def test_ffmpeg_builder_no_bgm_no_phone_frame(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
