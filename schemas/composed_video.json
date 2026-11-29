@@ -22,7 +22,7 @@
         },
         "ducking_attack_ms": {
           "default": 20,
-          "minimum": 0,
+          "minimum": 1,
           "title": "Ducking Attack Ms",
           "type": "integer"
         },
@@ -34,7 +34,7 @@
         },
         "ducking_release_ms": {
           "default": 250,
-          "minimum": 0,
+          "minimum": 1,
           "title": "Ducking Release Ms",
           "type": "integer"
         },

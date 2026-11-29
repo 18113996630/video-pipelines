@@ -498,6 +498,22 @@ def test_ass_subtitles_colors_wrapping_styles_and_timings() -> None:
     assert "Dialogue: 0,0:00:02.35,0:00:06.00,Default,,0,0,0,,第二段字幕" in ass
 
 
+def test_resolve_subtitle_style_for_plan_avoids_cta_overlap(tmp_path: Path) -> None:
+    from app.compose.subtitles import resolve_subtitle_style_for_plan
+
+    _, plan = _build_sample_plan(tmp_path, with_bgm=False, with_phone_frame=False)
+    lib, _ = _load_flownote(tmp_path)
+    style = lib.brand.subtitle_style
+    cta_ov = next(ov for ov in plan.overlays if ov.kind == "cta")
+
+    resolved = resolve_subtitle_style_for_plan(style, plan)
+    assert plan.height - resolved.margin_v <= cta_ov.y - 32
+
+    plan_no_cta = plan.model_copy(update={"overlays": [ov for ov in plan.overlays if ov.kind != "cta"]})
+    unchanged = resolve_subtitle_style_for_plan(style, plan_no_cta)
+    assert unchanged.margin_v == style.margin_v
+
+
 # ---------------------------------------------------------------------------
 # 4. FFmpegBuilder compliance & filter assertions
 # ---------------------------------------------------------------------------
@@ -879,6 +895,14 @@ def test_execute_compose_and_s5_runner(tmp_path: Path, monkeypatch: pytest.Monke
     assert composed.specs.video_codec == "h264"
     assert composed.specs.audio_codec == "aac"
     assert len(recorded_cmds) == 2
+
+    ass_text = Path(composed.compose_plan.subtitle_ass_path).read_text(encoding="utf-8")
+    style_match = re.search(r"^Style:\s*Default,.*,(\d+),1$", ass_text, flags=re.MULTILINE)
+    assert style_match is not None
+    ass_margin_v = int(style_match.group(1))
+    cta_ov = next(ov for ov in composed.compose_plan.overlays if ov.kind == "cta")
+    assert composed.compose_plan.height - ass_margin_v < cta_ov.y
+    assert composed.compose_plan.height - ass_margin_v <= cta_ov.y - 32
 
     events = [e for e in EventRepo(db).list_for_run(run_id) if e["type"] == EventType.COMPOSE_EXECUTED]
     assert len(events) == 2

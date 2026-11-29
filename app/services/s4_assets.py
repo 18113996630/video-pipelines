@@ -538,6 +538,7 @@ class AssetBundleService:
                 run_id=ctx.run_id,
                 stage_run_id=ctx.stage_run_id,
                 seed_offset=seed_offset,
+                feedback_text=ctx.feedback_text or "",
                 ctx=ctx,
             )
             if err is not None:
@@ -576,6 +577,7 @@ class AssetBundleService:
         target_shot = next((s for s in storyboard.shots if s.id == shot_id), None)
         if target_shot is None:
             raise NotFoundError(f"Shot '{shot_id}' not found in S3 storyboard")
+        self._read_active_artifact(run_id, "S4", "asset_bundle")
 
         ctx = self._build_stage_ctx(sr)
         product_dir = ctx.get_project_asset_dir()

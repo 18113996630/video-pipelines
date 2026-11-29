@@ -9,7 +9,7 @@ def s5_compose_runner(ctx: StageContext) -> StageResult:
     """Deterministic S5 video composition runner."""
     from app.compose.ffmpeg_builder import execute_compose
     from app.compose.planner import build_compose_plan
-    from app.compose.subtitles import build_ass_subtitles
+    from app.compose.subtitles import build_ass_subtitles, resolve_subtitle_style_for_plan
     from app.compose.templates import load_compose_template
     from app.core.events import EventRecorder
     from app.core.media import probe_video_specs
@@ -30,14 +30,6 @@ def s5_compose_runner(ctx: StageContext) -> StageResult:
     media_dir.mkdir(parents=True, exist_ok=True)
 
     subtitle_ass_path = media_dir / f"subtitles_a{ctx.attempt}.ass"
-    ass_content = build_ass_subtitles(
-        timings=bundle.voiceover.segment_timings,
-        style=library.brand.subtitle_style,
-        width=ctx.settings.output.width,
-        height=ctx.settings.output.height,
-    )
-    subtitle_ass_path.write_text(ass_content, encoding="utf-8")
-
     plan = build_compose_plan(
         bundle=bundle,
         storyboard=storyboard,
@@ -48,6 +40,14 @@ def s5_compose_runner(ctx: StageContext) -> StageResult:
         settings=ctx.settings,
         subtitle_ass_path=subtitle_ass_path,
     )
+    effective_style = resolve_subtitle_style_for_plan(library.brand.subtitle_style, plan)
+    ass_content = build_ass_subtitles(
+        timings=bundle.voiceover.segment_timings,
+        style=effective_style,
+        width=ctx.settings.output.width,
+        height=ctx.settings.output.height,
+    )
+    subtitle_ass_path.write_text(ass_content, encoding="utf-8")
 
     preview_path = media_dir / f"preview_a{ctx.attempt}.mp4"
     final_path = media_dir / f"final_a{ctx.attempt}.mp4"

@@ -8,7 +8,7 @@ from typing import Any
 import pytest
 
 from app.core.config import Settings
-from app.core.errors import IllegalTransitionError
+from app.core.errors import IllegalTransitionError, NotFoundError
 from app.core.events import EventType
 from app.core.media import MediaInfo
 from app.core.state_machine import StageStatus
@@ -482,3 +482,96 @@ def test_s4_select_upload_and_approve_flow(s4_env: dict[str, Any]) -> None:
     assert res.success is True
     assert res.new_status == StageStatus.APPROVED
     assert StageRunRepo(db).get(s4_sr_id)["status"] == StageStatus.APPROVED.value
+
+
+def test_s4_run_full_passes_feedback_text_to_video_gen(
+    s4_env: dict[str, Any], monkeypatch: pytest.MonkeyPatch
+) -> None:
+    from app.stages.base import StageContext
+
+    db: Database = s4_env["db"]
+    store: ArtifactStore = s4_env["store"]
+    blobs: BlobStore = s4_env["blobs"]
+    settings: Settings = s4_env["settings"]
+
+    run_id = _advance_to_s3_approved(s4_env, auto_advance_s4=False)
+    storyboard, _, _ = _load_s3_storyboard(db, store, run_id)
+    script = _load_s2_script(db, store, run_id)
+    ai_shots = [s for s in storyboard.shots if s.source_type == "ai_generated"]
+    assert ai_shots
+
+    captured_prompts: list[str] = []
+    from app.providers.mock.video import MockVideoGen
+
+    orig_generate = MockVideoGen.generate
+
+    def spy_generate(
+        self: MockVideoGen,
+        prompt: str,
+        duration_s: float,
+        resolution: tuple[int, int],
+        seed: int,
+        count: int,
+        **kwargs: Any,
+    ) -> list[Any]:
+        captured_prompts.append(prompt)
+        return orig_generate(self, prompt, duration_s, resolution, seed, count, **kwargs)
+
+    monkeypatch.setattr(MockVideoGen, "generate", spy_generate)
+
+    sr_id = StageRunRepo(db).create(run_id=run_id, stage_key="S4", attempt=2)
+    ctx = StageContext(
+        run_id=run_id,
+        stage_run_id=sr_id,
+        stage_key="S4",
+        attempt=2,
+        settings=settings,
+        db=db,
+        artifact_store=store,
+        blobs=blobs,
+        feedback_text="warm golden hour neon",
+    )
+    svc = AssetBundleService(settings=settings, db=db, artifact_store=store, blobs=blobs, actor="agent")
+    bundle = svc.run_full(
+        ctx=ctx,
+        storyboard=storyboard,
+        script=script,
+        library=ctx.get_project_asset_library(),
+        product_dir=ctx.get_project_asset_dir(),
+    )
+
+    assert captured_prompts
+    assert all("warm golden hour neon" in p for p in captured_prompts)
+    for shot in ai_shots:
+        assert "warm golden hour neon" in bundle.candidates[shot.id][0].params["prompt"]
+
+
+def test_s4_regen_shot_pending_without_bundle_raises_before_provider(
+    s4_env: dict[str, Any], monkeypatch: pytest.MonkeyPatch
+) -> None:
+    db: Database = s4_env["db"]
+    store: ArtifactStore = s4_env["store"]
+    blobs: BlobStore = s4_env["blobs"]
+    settings: Settings = s4_env["settings"]
+
+    run_id = _advance_to_s3_approved(s4_env, auto_advance_s4=False)
+    storyboard, _, _ = _load_s3_storyboard(db, store, run_id)
+    ai_shot = next(s for s in storyboard.shots if s.source_type == "ai_generated")
+    s4_sr_id = StageRunRepo(db).create(run_id=run_id, stage_key="S4", attempt=1)
+
+    called = False
+    from app.providers.mock.video import MockVideoGen
+
+    def fail_if_called(self: MockVideoGen, *args: Any, **kwargs: Any) -> list[Any]:
+        nonlocal called
+        called = True
+        raise AssertionError("MockVideoGen.generate should not be called without active asset_bundle")
+
+    monkeypatch.setattr(MockVideoGen, "generate", fail_if_called)
+
+    svc = AssetBundleService(settings=settings, db=db, artifact_store=store, blobs=blobs, actor="editor")
+    with pytest.raises(NotFoundError, match="asset_bundle"):
+        svc.regen_shot(run_id, ai_shot.id, feedback_text="should fail early")
+
+    assert called is False
+    assert JobRepo(db).list_for_stage_run(s4_sr_id) == []

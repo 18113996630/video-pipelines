@@ -9,7 +9,7 @@ import pytest
 from app.core.config import Settings, load_settings
 from app.core.errors import ConfigError, ProviderError
 from app.core.events import EventType
-from app.core.ffmpeg import resolve_ffmpeg
+from app.core.ffmpeg import resolve_ffmpeg, resolve_ffprobe
 from app.core.ids import new_id, new_trace_id
 from app.core.logging import bind_context, clear_context, configure_logging, get_logger
 from app.core.media import probe_video_specs
@@ -152,6 +152,7 @@ def test_probe_video_specs_parses_ffprobe_output(tmp_path: Path, monkeypatch) ->
             stderr="",
         )
 
+    monkeypatch.setattr("app.core.media.resolve_ffprobe", lambda _binary=None: "ffprobe")
     monkeypatch.setattr("app.core.media.run_media_tool", fake_run_media_tool)
     specs = probe_video_specs(video_file)
     assert specs.width == 1080
@@ -186,6 +187,7 @@ def test_probe_video_specs_fallbacks_na_bitrate_zero_r_frame_rate_no_audio(tmp_p
         ],
     }
 
+    monkeypatch.setattr("app.core.media.resolve_ffprobe", lambda _binary=None: "ffprobe")
     monkeypatch.setattr(
         "app.core.media.run_media_tool",
         lambda argv, timeout_s: subprocess.CompletedProcess(
@@ -219,6 +221,7 @@ def test_probe_video_specs_invalid_payloads_raise_provider_error(
 ) -> None:
     video_file = tmp_path / "broken.mp4"
     video_file.write_bytes(b"\x00" * 100)
+    monkeypatch.setattr("app.core.media.resolve_ffprobe", lambda _binary=None: "ffprobe")
     monkeypatch.setattr(
         "app.core.media.run_media_tool",
         lambda argv, timeout_s: subprocess.CompletedProcess(
@@ -227,3 +230,11 @@ def test_probe_video_specs_invalid_payloads_raise_provider_error(
     )
     with pytest.raises(ProviderError):
         probe_video_specs(video_file)
+
+
+def test_resolve_ffprobe_missing_raises_config_error(tmp_path: Path, monkeypatch) -> None:
+    monkeypatch.delenv("VP_FFPROBE", raising=False)
+    monkeypatch.setenv("PATH", "")
+    monkeypatch.setattr("app.core.ffmpeg.FULL_BIN_DIR", tmp_path / "missing-ffmpeg-full")
+    with pytest.raises(ConfigError, match="ffprobe not found"):
+        resolve_ffprobe()

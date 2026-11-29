@@ -304,8 +304,8 @@ class AudioMixSpec(BaseModel):
     bgm_volume: float = Field(default=0.25, ge=0.0)
     ducking_threshold: float = Field(default=0.03, gt=0.0, le=1.0)
     ducking_ratio: float = Field(default=6.0, ge=1.0)
-    ducking_attack_ms: int = Field(default=20, ge=0)
-    ducking_release_ms: int = Field(default=250, ge=0)
+    ducking_attack_ms: int = Field(default=20, ge=1)
+    ducking_release_ms: int = Field(default=250, ge=1)
     loudnorm_i: float = Field(default=-16.0, lt=0.0)
 
 

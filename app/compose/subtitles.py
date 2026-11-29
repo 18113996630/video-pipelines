@@ -3,7 +3,7 @@ from __future__ import annotations
 import re
 
 from app.assetlib.models import SubtitleStyle
-from app.stages.models import SegmentTiming
+from app.stages.models import ComposePlan, SegmentTiming
 
 HEX_COLOR_RE = re.compile(r"^#?([0-9a-fA-F]{6})$")
 
@@ -64,6 +64,22 @@ def _format_ass_time(seconds: float) -> str:
     minute = total_m % 60
     hour = total_m // 60
     return f"{hour}:{minute:02d}:{sec:02d}.{cs:02d}"
+
+
+def resolve_subtitle_style_for_plan(
+    style: SubtitleStyle,
+    plan: ComposePlan,
+    gap: int = 32,
+) -> SubtitleStyle:
+    """Lift bottom-aligned subtitle margin_v above any CTA overlay to prevent overlap."""
+    cta_overlays = [ov for ov in plan.overlays if ov.kind == "cta" and ov.height is not None]
+    if not cta_overlays:
+        return style
+    min_margin_v = max(
+        style.margin_v,
+        *(plan.height - ov.y + gap for ov in cta_overlays),
+    )
+    return style.model_copy(update={"margin_v": min_margin_v})
 
 
 def build_ass_subtitles(

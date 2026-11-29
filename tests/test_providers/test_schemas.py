@@ -428,3 +428,13 @@ def test_segment_timing_invalid_range_rejected() -> None:
             end_s=3.0,
         )
 
+
+def test_audio_mix_spec_rejects_zero_attack_and_release() -> None:
+    with pytest.raises(ValidationError):
+        AudioMixSpec(voiceover_path="/tmp/vo.wav", ducking_attack_ms=0)
+    with pytest.raises(ValidationError):
+        AudioMixSpec(voiceover_path="/tmp/vo.wav", ducking_release_ms=0)
+    valid = AudioMixSpec(voiceover_path="/tmp/vo.wav", ducking_attack_ms=1, ducking_release_ms=1)
+    assert valid.ducking_attack_ms == 1
+    assert valid.ducking_release_ms == 1
+
