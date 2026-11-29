@@ -34,9 +34,7 @@ class StageContext:
             raise ValueError(f"Artifact {row['id']} version {row['active_version']} is not a dict")
         return data
 
-    def get_project_asset_library(self) -> Any:
-        from app.assetlib.loader import load_library
-
+    def get_project_asset_dir(self) -> Path:
         row = self.db.query_one("SELECT project_id FROM run WHERE id = ?", (self.run_id,))
         if row is None:
             raise ValueError(f"Run {self.run_id} not found")
@@ -53,11 +51,16 @@ class StageContext:
         ]
         for candidate in candidates:
             if candidate.exists() and (candidate / "profile.yaml").exists():
-                return load_library(candidate)
+                return candidate
         fallback = Path(self.settings.paths.assets_dir) / "flownote"
         if fallback.exists() and (fallback / "profile.yaml").exists():
-            return load_library(fallback)
+            return fallback
         raise FileNotFoundError(f"Asset library not found for project {prow['name']} in {candidates}")
+
+    def get_project_asset_library(self) -> Any:
+        from app.assetlib.loader import load_library
+
+        return load_library(self.get_project_asset_dir())
 
     def get_provider(self, capability: str) -> Any:
         from app.providers.registry import ProviderRegistry

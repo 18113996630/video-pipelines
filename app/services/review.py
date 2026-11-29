@@ -13,6 +13,7 @@ from app.core.state_machine import (
     TransitionContext,
     validate_transition,
 )
+from app.stages.models import AssetBundle, Storyboard
 from app.stages.registry import StageRegistry
 from app.storage.artifact_store import ArtifactStore, ParentRef
 from app.storage.db import Database
@@ -96,51 +97,148 @@ class ReviewService:
             )
             raise
 
+    def _validate_s4_ready(self, sr: sqlite3.Row) -> None:
+        run_id = sr["run_id"]
+        bundle_art = self._db.query_one(
+            "SELECT id, active_version FROM artifact WHERE run_id = ? AND stage_key = 'S4' AND slot = 'asset_bundle'",
+            (run_id,),
+        )
+        if bundle_art is None or int(bundle_art["active_version"]) <= 0:
+            raise IllegalTransitionError(
+                "S4 asset_bundle artifact is missing or has no active version",
+                current=sr["status"],
+                target=StageStatus.APPROVED.value,
+                trigger="approve",
+            )
+        bundle = AssetBundle.model_validate(
+            self._store.read_json(bundle_art["id"], int(bundle_art["active_version"]))
+        )
+
+        sb_art = self._db.query_one(
+            "SELECT id, active_version FROM artifact WHERE run_id = ? AND stage_key = 'S3' AND slot = 'storyboard'",
+            (run_id,),
+        )
+        if sb_art is None or int(sb_art["active_version"]) <= 0:
+            raise IllegalTransitionError(
+                "S3 storyboard artifact is missing or has no active version",
+                current=sr["status"],
+                target=StageStatus.APPROVED.value,
+                trigger="approve",
+            )
+        storyboard = Storyboard.model_validate(
+            self._store.read_json(sb_art["id"], int(sb_art["active_version"]))
+        )
+
+        if bundle.voiceover_error:
+            raise IllegalTransitionError(
+                f"S4 voiceover failed: {bundle.voiceover_error}",
+                current=sr["status"],
+                target=StageStatus.APPROVED.value,
+                trigger="approve",
+            )
+        if bundle.voiceover is None or not Path(bundle.voiceover.audio_path).is_file():
+            raise IllegalTransitionError(
+                "S4 voiceover track or audio file is missing",
+                current=sr["status"],
+                target=StageStatus.APPROVED.value,
+                trigger="approve",
+            )
+        if bundle.shot_errors:
+            failed_shots = ", ".join(sorted(bundle.shot_errors))
+            raise IllegalTransitionError(
+                f"S4 has failed shots: {failed_shots}",
+                current=sr["status"],
+                target=StageStatus.APPROVED.value,
+                trigger="approve",
+            )
+
+        missing_shots: list[str] = []
+        missing_files: list[str] = []
+        for shot in storyboard.shots:
+            selection = bundle.selections.get(shot.id)
+            if selection is None:
+                missing_shots.append(shot.id)
+            elif not Path(selection.media_path).is_file():
+                missing_files.append(f"{shot.id}:{selection.media_path}")
+        if missing_shots:
+            raise IllegalTransitionError(
+                f"S4 has unselected shots: {', '.join(missing_shots)}",
+                current=sr["status"],
+                target=StageStatus.APPROVED.value,
+                trigger="approve",
+            )
+        if missing_files:
+            raise IllegalTransitionError(
+                f"S4 selected media files missing: {', '.join(missing_files)}",
+                current=sr["status"],
+                target=StageStatus.APPROVED.value,
+                trigger="approve",
+            )
+
     def approve(self, stage_run_id: str, note: str = "") -> ReviewResult:
-        with self._db.transaction():
-            sr = self._sr_repo.get(stage_run_id)
-            has_active = self._has_active_version(sr)
+        illegal_ctx: tuple[str, str, str] | None = None
+        try:
+            with self._db.transaction():
+                sr = self._sr_repo.get(stage_run_id)
+                illegal_ctx = (sr["run_id"], stage_run_id, sr["trace_id"])
+                has_active = self._has_active_version(sr)
 
-            self._validate_transition_and_record(
-                sr["status"],
-                StageStatus.APPROVED,
-                "approve",
-                run_id=sr["run_id"],
-                stage_run_id=stage_run_id,
-                trace_id=sr["trace_id"],
-                ctx=TransitionContext(has_active_version=has_active),
-            )
+                validate_transition(
+                    sr["status"],
+                    StageStatus.APPROVED,
+                    "approve",
+                    TransitionContext(has_active_version=has_active),
+                )
+                if sr["stage_key"] == "S4":
+                    self._validate_s4_ready(sr)
 
-            self._sr_repo.update_status(stage_run_id, StageStatus.APPROVED.value, finished=True)
-            artifacts = self._get_stage_artifacts(sr)
-            artifact_id: str | None = None
-            artifact_version: int | None = None
-            if artifacts:
-                artifact_id = artifacts[0]["id"]
-                artifact_version = int(artifacts[0]["active_version"])
+                self._sr_repo.update_status(stage_run_id, StageStatus.APPROVED.value, finished=True)
+                artifacts = self._get_stage_artifacts(sr)
+                artifact_id: str | None = None
+                artifact_version: int | None = None
+                if artifacts:
+                    artifact_id = artifacts[0]["id"]
+                    artifact_version = int(artifacts[0]["active_version"])
 
-            self._review_repo.create(
-                stage_run_id=stage_run_id,
-                actor=self._actor,
-                action="approve",
-                artifact_id=artifact_id,
-                artifact_version=artifact_version,
-                note=note or None,
-            )
-            self._event_recorder.record(
-                EventType.STAGE_APPROVED,
-                run_id=sr["run_id"],
-                stage_run_id=stage_run_id,
-                trace_id=sr["trace_id"],
-                actor=self._actor,
-                payload={"note": note} if note else {},
-            )
+                self._review_repo.create(
+                    stage_run_id=stage_run_id,
+                    actor=self._actor,
+                    action="approve",
+                    artifact_id=artifact_id,
+                    artifact_version=artifact_version,
+                    note=note or None,
+                )
+                self._event_recorder.record(
+                    EventType.STAGE_APPROVED,
+                    run_id=sr["run_id"],
+                    stage_run_id=stage_run_id,
+                    trace_id=sr["trace_id"],
+                    actor=self._actor,
+                    payload={"note": note} if note else {},
+                )
 
-            return ReviewResult(
-                success=True,
-                stage_run_id=stage_run_id,
-                new_status=StageStatus.APPROVED,
-            )
+                return ReviewResult(
+                    success=True,
+                    stage_run_id=stage_run_id,
+                    new_status=StageStatus.APPROVED,
+                )
+        except IllegalTransitionError as exc:
+            if illegal_ctx is not None:
+                run_id, sr_id, trace_id = illegal_ctx
+                self._event_recorder.record(
+                    EventType.ILLEGAL_TRANSITION,
+                    run_id=run_id,
+                    stage_run_id=sr_id,
+                    trace_id=trace_id,
+                    actor=self._actor,
+                    payload={
+                        "current": exc.current,
+                        "target": exc.target,
+                        "trigger": exc.trigger,
+                        "message": str(exc),
+                    },
+                )
+            raise
 
     def reject(
         self,

@@ -300,7 +300,80 @@ def test_advance_run_completes_when_all_stages_approved(
     project_id: str,
     db: Database,
     review_svc: ReviewService,
+    tmp_path: Path,
 ) -> None:
+    from app.stages.builtins import BUILTIN_STAGES, _make_placeholder_runner
+    from app.stages.models import AssetBundle, SegmentTiming, ShotSelection, Storyboard, VoiceoverTrack
+
+    def _stub_s4_runner(ctx: StageContext) -> StageResult:
+        sb = Storyboard.model_validate(ctx.read_upstream_json("S3", "storyboard"))
+        media_dir = tmp_path / "stub_s4"
+        media_dir.mkdir(parents=True, exist_ok=True)
+        vo_path = media_dir / "vo.wav"
+        vo_path.write_bytes(b"FAKE_WAV")
+        shot_path = media_dir / "shot.mp4"
+        shot_path.write_bytes(b"FAKE_MP4")
+        bundle = AssetBundle(
+            voiceover=VoiceoverTrack(
+                script_version_ref=1,
+                voice="mock",
+                speed=1.0,
+                provider="mock",
+                blob_sha="a" * 64,
+                audio_path=str(vo_path),
+                duration_s=3.0,
+                segment_timings=[
+                    SegmentTiming(
+                        segment_idx=0,
+                        text="stub",
+                        start_s=0.0,
+                        end_s=3.0,
+                        duration_s=3.0,
+                        audio_path=str(vo_path),
+                    )
+                ],
+            ),
+            selections={
+                shot.id: ShotSelection(
+                    shot_id=shot.id,
+                    resolved_source_type=shot.source_type,
+                    blob_sha="b" * 64,
+                    media_path=str(shot_path),
+                    duration_s=shot.duration_s,
+                )
+                for shot in sb.shots
+            },
+        )
+        return StageResult(output_payloads={"asset_bundle": bundle.model_dump(mode="json")})
+
+    for stage_def in BUILTIN_STAGES:
+        if stage_def.key == "S4":
+            StageRegistry.register(
+                StageDef(
+                    key=stage_def.key,
+                    order=stage_def.order,
+                    name=stage_def.name,
+                    gate_required=stage_def.gate_required,
+                    optional=stage_def.optional,
+                    input_keys=stage_def.input_keys,
+                    output_slots=stage_def.output_slots,
+                    runner=_stub_s4_runner,
+                )
+            )
+        elif stage_def.key in ("S5", "S6", "S7", "S8"):
+            StageRegistry.register(
+                StageDef(
+                    key=stage_def.key,
+                    order=stage_def.order,
+                    name=stage_def.name,
+                    gate_required=stage_def.gate_required,
+                    optional=stage_def.optional,
+                    input_keys=stage_def.input_keys,
+                    output_slots=stage_def.output_slots,
+                    runner=_make_placeholder_runner(stage_def.key, stage_def.output_slots),
+                )
+            )
+
     brief = {"product_name": "FlowNote"}
     run_id = orchestrator.create_run(project_id, brief, auto_advance=True)
     sr_repo = StageRunRepo(db)
