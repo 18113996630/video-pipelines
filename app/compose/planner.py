@@ -6,7 +6,7 @@ from pathlib import Path
 from app.assetlib.models import AssetLibrary, MediaAsset
 from app.compose.templates import ComposeTemplate
 from app.core.config import Settings
-from app.core.errors import NotFoundError
+from app.core.errors import NotFoundError, PipelineError
 from app.stages.models import (
     AssetBundle,
     AudioMixSpec,
@@ -48,6 +48,9 @@ def _allocate_nominal_durations(
     ordered_shots: list[Shot],
     timing_by_idx: dict[int, SegmentTiming],
 ) -> list[float]:
+    if not ordered_shots:
+        raise PipelineError("Storyboard contains no shots")
+
     shots_by_seg: dict[int, list[tuple[int, Shot]]] = defaultdict(list)
     for pos, shot in enumerate(ordered_shots):
         if shot.subtitle_segment_idx not in timing_by_idx:
@@ -55,6 +58,12 @@ def _allocate_nominal_durations(
                 f"Voiceover segment timing missing for segment_idx={shot.subtitle_segment_idx}"
             )
         shots_by_seg[shot.subtitle_segment_idx].append((pos, shot))
+
+    missing_from_shots = sorted(set(timing_by_idx) - set(shots_by_seg))
+    if missing_from_shots:
+        raise PipelineError(
+            f"Storyboard shots do not cover voiceover segment_timings: missing segment_idx={missing_from_shots}"
+        )
 
     nominal = [0.0] * len(ordered_shots)
     for seg_idx, entries in shots_by_seg.items():
@@ -105,6 +114,8 @@ def build_compose_plan(
 
     timing_by_idx = {t.segment_idx: t for t in bundle.voiceover.segment_timings}
     ordered_shots = sorted(storyboard.shots, key=lambda s: s.order)
+    if not ordered_shots:
+        raise PipelineError("Storyboard contains no shots")
 
     selections_for_shots: list[ShotSelection] = []
     effective_ui_flags: list[bool] = []

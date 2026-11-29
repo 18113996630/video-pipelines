@@ -439,6 +439,28 @@ def test_planner_preflight_errors_on_missing_files(tmp_path: Path) -> None:
     with pytest.raises(NotFoundError):
         build_compose_plan(bundle_ok, sb_bad_bgm, script, lib, product_dir, tpl, settings, tmp_path / "sub.ass")
 
+    # 5. Unreferenced segment_timing (storyboard omits segment 1 present in voiceover)
+    bundle_extra_timing = bundle_ok.model_copy(
+        update={
+            "voiceover": bundle_ok.voiceover.model_copy(
+                update={
+                    "duration_s": 6.0,
+                    "segment_timings": [
+                        SegmentTiming(segment_idx=0, text="x", start_s=0.0, end_s=3.0, duration_s=3.0, audio_path=str(vo_path)),
+                        SegmentTiming(segment_idx=1, text="y", start_s=3.0, end_s=6.0, duration_s=3.0, audio_path=str(vo_path)),
+                    ],
+                }
+            )
+        }
+    )
+    with pytest.raises(PipelineError, match="missing segment_idx=\\[1\\]"):
+        build_compose_plan(bundle_extra_timing, storyboard, script, lib, product_dir, tpl, settings, tmp_path / "sub.ass")
+
+    # 6. Empty storyboard.shots
+    empty_sb = Storyboard.model_construct(shots=[], bgm_ref=None)
+    with pytest.raises(PipelineError, match="no shots"):
+        build_compose_plan(bundle_ok, empty_sb, script, lib, product_dir, tpl, settings, tmp_path / "sub.ass")
+
 
 # ---------------------------------------------------------------------------
 # 3. ASS subtitles
@@ -593,9 +615,80 @@ def test_ffmpeg_builder_final_vs_preview_and_filters(tmp_path: Path, monkeypatch
     assert "between(t," in fc_final
     assert "-stream_loop" in final_args  # loop for s1 & bgm
     assert "ass=" in fc_final
-    # Escaped colon/quote in ASS path
-    assert "\\:" in fc_final
-    assert "\\'" in fc_final
+    # Single-quoted FFmpeg options use '\\'' for apostrophes and preserve colons literally inside quotes
+    assert "subtitles'\\''colon:1.ass'" in fc_final
+    assert "\\:" not in fc_final
+
+
+def _simulate_av_get_token(token_str: str) -> str:
+    """Minimal Python equivalent of FFmpeg av_get_token single-quote/backslash unescaping."""
+    out: list[str] = []
+    in_single_quote = False
+    i = 0
+    while i < len(token_str):
+        ch = token_str[i]
+        if ch == "\\" and not in_single_quote and i + 1 < len(token_str):
+            out.append(token_str[i + 1])
+            i += 2
+        elif ch == "'":
+            in_single_quote = not in_single_quote
+            i += 1
+        else:
+            out.append(ch)
+            i += 1
+    assert not in_single_quote, f"Unclosed single quote in FFmpeg token: {token_str!r}"
+    return "".join(out)
+
+
+def test_ffmpeg_builder_apostrophe_escaping_in_ass_cta_font_and_watermark(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    monkeypatch.setattr("app.compose.ffmpeg_builder.resolve_ffmpeg", lambda _: "ffmpeg")
+    settings, plan = _build_sample_plan(
+        tmp_path, with_bgm=False, with_phone_frame=False, transition="cut", ass_name="sub'title:v1.ass"
+    )
+
+    updated_overlays = []
+    for ov in plan.overlays:
+        if ov.kind == "cta":
+            updated_overlays.append(
+                ov.model_copy(
+                    update={
+                        "text": "Try FlowNote's AI!",
+                        "style": {**ov.style, "font": "Brand'Sans"},
+                    }
+                )
+            )
+        elif ov.kind == "watermark":
+            updated_overlays.append(
+                ov.model_copy(update={"style": {**ov.style, "font": "Brand'Sans"}})
+            )
+        else:
+            updated_overlays.append(ov)
+    plan_mod = plan.model_copy(update={"overlays": updated_overlays})
+
+    args = build_ffmpeg_args(
+        plan_mod,
+        tmp_path / "preview.mp4",
+        crf=settings.output.crf_preview,
+        watermark_text="User's PREVIEW: v1",
+        settings=settings,
+    )
+    fc = args[args.index("-filter_complex") + 1]
+
+    ass_match = re.search(r"ass=('(?:[^'\\]|'\\''|\\.)*')", fc)
+    assert ass_match is not None
+    assert _simulate_av_get_token(ass_match.group(1)) == plan_mod.subtitle_ass_path
+
+    cta_match = re.search(r"drawtext=text=('(?:[^']|'\\'')*'):font=('(?:[^']|'\\'')*'):fontsize=44", fc)
+    assert cta_match is not None
+    assert _simulate_av_get_token(cta_match.group(1)) == "Try FlowNote's AI!"
+    assert _simulate_av_get_token(cta_match.group(2)) == "Brand'Sans"
+
+    wm_match = re.search(r"drawtext=text=('(?:[^']|'\\'')*'):font=('(?:[^']|'\\'')*'):fontsize=36", fc)
+    assert wm_match is not None
+    assert _simulate_av_get_token(wm_match.group(1)) == "User's PREVIEW: v1"
+    assert _simulate_av_get_token(wm_match.group(2)) == "Brand'Sans"
 
 
 def test_ffmpeg_builder_no_bgm_no_phone_frame(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:

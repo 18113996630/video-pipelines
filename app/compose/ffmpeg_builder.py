@@ -13,16 +13,13 @@ from app.stages.models import ComposePlan, OverlaySpec, TimelineItem
 
 
 def _escape_filter_value(value: str) -> str:
-    """Escape path/text characters inside FFmpeg single-quoted filter option values."""
-    return (
-        value.replace("\\", "\\\\")
-        .replace(":", "\\:")
-        .replace("'", "\\'")
-        .replace("[", "\\[")
-        .replace("]", "\\]")
-        .replace(",", "\\,")
-        .replace(";", "\\;")
-    )
+    """Escape single quotes for FFmpeg single-quoted `'...'` filter option values.
+
+    Inside `'...'`, FFmpeg's `av_get_token` treats backslashes, colons, commas,
+    brackets, and semicolons literally; only `'` terminates quoting, so each
+    literal apostrophe is encoded via the close-escape-reopen pattern `'\\''`.
+    """
+    return value.replace("'", "'\\''")
 
 
 def _find_overlay(plan: ComposePlan, kind: str) -> OverlaySpec | None:
