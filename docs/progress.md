@@ -79,3 +79,31 @@
 ## M3 脚本与分镜能力 — 待启动
 
 S1 创意方向生成 / S2 分镜脚本编写 / S3 分镜设计，接真实 LLM 适配器与事实源校验。等待确认后启动。
+
+---
+
+## M4 素材准备、配音与确定性合成 — 已完成（2026-11-29）
+
+交付物：
+
+- **S4/S5 数据契约、配置与模板**（`app/stages/models.py`、`app/core/config.py`、`app/core/media.py`、`templates/compose/vertical_9x16.json`、`schemas/`）：
+  - 新增 `ShotCandidate`、`RecordingClip`、`SegmentTiming`、`VoiceoverTrack`、`ShotSelection`、`AssetBundle`（S4 `asset_bundle`）以及 `TimelineItem`、`OverlaySpec`、`AudioMixSpec`、`ComposePlan`、`VideoSpecs`、`ComposedVideo`（S5 `composed_video`）。
+  - 新增 `ComposeConfig` 与 `EdgeTtsConfig`，新增竖屏 9:16 合成模板 `vertical_9x16.json`，并在 `app/core/media.py` 新增 `probe_video_specs` 解析视频与音频流规格。
+- **子任务仓库与可选 EdgeTTS 适配器**（`app/storage/repositories.py`、`app/providers/edge_tts/`）：
+  - 新增 `JobRepo` 管理 `job` 表状态（`queued`/`leased`/`done`/`failed`），支持按 `stage_run_id` 与 `sub_key` 追踪。
+  - 新增可选 `EdgeTTSProvider`（`edge_tts` 未安装时保持惰性导入，不阻断离线测试）。
+- **S4 素材准备与局部重生成服务**（`app/services/s4_assets.py`、`app/stages/s4_assets.py`、`app/services/review.py`）：
+  - `AssetBundleService` 支持 `ai_generated` K=2 候选生成、`real_recording`/`stock`/`template` 按 `source_span` 裁剪与自动预选、按脚本分段合成并拼接连续时间轴配音（`VoiceoverTrack`）。
+  - 支持单镜头/配音失败隔离、`select_shot` 选片、`upload_shot` 人工替换、`regen_shot` / `regen_voiceover` 局部重生成（不递增 `StageRun.attempt`、不自动推进下游）。
+  - `ReviewService.approve` 增加 S4 审批前完整选片与无错误校验，并修复 `select_creative_option` 保留 S1 → S0 血缘边。
+- **S5 确定性 FFmpeg 合成引擎**（`app/compose/`、`app/stages/s5_compose.py`）：
+  - `load_compose_template`、`build_ass_subtitles`、`build_compose_plan`（以配音分段时长为准的 1:n 时间轴对齐与 `fit_mode`/`xfade` 计算）、`build_ffmpeg_args` / `execute_compose`（生成 `final.mp4` 与带预览水印 `preview.mp4` 并记录 `COMPOSE_EXECUTED` 事件）。
+- **CLI 交互扩展与端到端测试**（`app/cli/main.py`、`tests/test_e2e_m4_assets_compose.py`、`tests/test_stage_registry.py`、`tests/test_e2e_orchestration.py`）：
+  - 扩展 `vp review select`（兼容 S1 `--option/-o`，新增 S4 `--shot/--candidate` 与可重复 `--pick <shot_id>=<idx>`）、新增 `vp review upload`、扩展 `vp review regenerate`（支持 S4 `--shot` 与 `--voiceover` 局部重生成）。
+  - 同步 `tests/test_stage_registry.py`（S4 `asset_bundle`、S5 `composed_video`）与 `tests/test_e2e_orchestration.py`（补全 `templates_dir` 与 S4 选片步骤）。
+
+验证（离线非宿主 ffmpeg 套件，本机 `/opt/homebrew/bin/ffmpeg` 为 x86_64 架构）：
+
+- `uv run pytest tests/test_e2e_m4_assets_compose.py -k "not real_ffmpeg" tests/test_stage_registry.py tests/test_prompts/test_static_scan.py tests/test_cli_orchestration.py` → **18 passed, 1 deselected**。
+- `uv run pytest -k "not test_mock_media and not test_mock_av and not test_base and not test_smoke and not real_ffmpeg and not test_e2e_orchestration"` → **316 passed, 23 deselected**。
+- 真实 `ffmpeg-full` 端到端测试（`test_e2e_m4_real_ffmpeg_s0_to_s5`、`test_compose_real_ffmpeg_end_to_end`、`test_e2e_orchestration`）需在具备原生 arm64 `ffmpeg-full`（含 `libass`/`freetype`）环境执行验收。

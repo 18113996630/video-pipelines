@@ -14,6 +14,7 @@ from app.core.state_machine import RejectReasonCode, RunStatus, StageStatus, Tra
 from app.services.lineage import LineageService
 from app.services.orchestrator import PipelineOrchestrator
 from app.services.review import ReviewService
+from app.services.s4_assets import AssetBundleService
 from app.stages.base import StageContext, StageDef, StageResult
 from app.stages.registry import StageRegistry
 from app.storage.artifact_store import ArtifactStore
@@ -45,6 +46,7 @@ def cli_env(tmp_path: Path, runner: CliRunner) -> tuple[Path, str, Database, Pat
 data_dir = "{data_dir}"
 assets_dir = "{REPO_ROOT / 'assets'}"
 prompts_dir = "{REPO_ROOT / 'prompts'}"
+templates_dir = "{REPO_ROOT / 'templates'}"
 schemas_dir = "{REPO_ROOT / 'schemas'}"
 """,
         encoding="utf-8",
@@ -234,6 +236,34 @@ def test_e2e_full_lifecycle_walkthrough_cli_and_auditing(
     # Each approval advances to the next stage pausing at awaiting_review
     stages_to_approve = ["S2", "S3", "S4", "S5", "S6"]
     for st in stages_to_approve:
+        if st == "S4":
+            res_show_s4 = runner.invoke(
+                app,
+                ["--config", str(config_file), "stage", "show", run_id, "S4"],
+            )
+            assert res_show_s4.exit_code == 0, f"Failed showing S4: {res_show_s4.output}"
+            s4_bundle = json.loads(res_show_s4.output)
+            candidates = s4_bundle.get("candidates", {})
+            selections = s4_bundle.get("selections", {})
+            for shot_id in candidates:
+                if shot_id not in selections:
+                    res_sel = runner.invoke(
+                        app,
+                        [
+                            "--config",
+                            str(config_file),
+                            "review",
+                            "select",
+                            run_id,
+                            "S4",
+                            "--shot",
+                            shot_id,
+                            "--candidate",
+                            "0",
+                        ],
+                    )
+                    assert res_sel.exit_code == 0, f"Failed selecting S4 shot {shot_id}: {res_sel.output}"
+
         res_app = runner.invoke(
             app,
             ["--config", str(config_file), "review", "approve", run_id, st, "--note", f"{st} approved in e2e"],
@@ -390,6 +420,21 @@ def test_e2e_full_lifecycle_walkthrough_cli_and_auditing(
         assert v_row["payload_path"] is not None
 
 
+def _select_missing_s4_shots(
+    settings: Settings, db: Database, store: ArtifactStore, blobs: BlobStore, run_id: str
+) -> None:
+    row = db.query_one(
+        "SELECT id, active_version FROM artifact WHERE run_id = ? AND stage_key = 'S4' AND slot = 'asset_bundle'",
+        (run_id,),
+    )
+    assert row is not None
+    bundle = store.read_json(row["id"], int(row["active_version"]))
+    svc = AssetBundleService(settings=settings, db=db, artifact_store=store, blobs=blobs)
+    for shot_id in bundle.get("candidates", {}):
+        if shot_id not in bundle.get("selections", {}):
+            svc.select_shot(run_id, shot_id, 0)
+
+
 def test_e2e_service_layer_walkthrough_with_optional_stage_skipped(
     tmp_path: Path,
 ) -> None:
@@ -405,7 +450,15 @@ def test_e2e_service_layer_walkthrough_with_optional_stage_skipped(
     store = ArtifactStore(db, tmp_path / "artifacts", blobs)
     lineage = LineageService(db, store)
     review = ReviewService(db=db, artifact_store=store, lineage=lineage, actor="lead_editor")
-    settings = Settings()
+    settings = Settings(
+        paths={
+            "data_dir": tmp_path,
+            "assets_dir": REPO_ROOT / "assets",
+            "prompts_dir": REPO_ROOT / "prompts",
+            "templates_dir": REPO_ROOT / "templates",
+            "schemas_dir": REPO_ROOT / "schemas",
+        }
+    )
 
     orchestrator = PipelineOrchestrator(
         settings=settings,
@@ -482,6 +535,8 @@ def test_e2e_service_layer_walkthrough_with_optional_stage_skipped(
     for st_key in ["S2", "S3", "S4", "S5", "S6"]:
         cur_sr = sr_repo.get_latest(run_id, st_key)
         assert cur_sr["status"] == StageStatus.AWAITING_REVIEW.value
+        if st_key == "S4":
+            _select_missing_s4_shots(settings, db, store, blobs, run_id)
         orchestrator.approve(cur_sr["id"], note=f"approved {st_key}")
 
     # S7 auto-approves, S8 auto-runs and auto-approves
@@ -498,7 +553,15 @@ def test_optional_stage_skip_completes_run(tmp_path: Path) -> None:
     store = ArtifactStore(db, tmp_path / "artifacts", blobs)
     lineage = LineageService(db, store)
     review = ReviewService(db=db, artifact_store=store, lineage=lineage, actor="lead_editor")
-    settings = Settings()
+    settings = Settings(
+        paths={
+            "data_dir": tmp_path,
+            "assets_dir": REPO_ROOT / "assets",
+            "prompts_dir": REPO_ROOT / "prompts",
+            "templates_dir": REPO_ROOT / "templates",
+            "schemas_dir": REPO_ROOT / "schemas",
+        }
+    )
 
     # Temporarily override S8 to gate_required=True, optional=True so it pauses at awaiting_review or pending
     s8_def = StageDef(
@@ -528,6 +591,8 @@ def test_optional_stage_skip_completes_run(tmp_path: Path) -> None:
     # Approve S1..S6
     for st in ["S1", "S2", "S3", "S4", "S5", "S6"]:
         sr = sr_repo.get_latest(run_id, st)
+        if st == "S4":
+            _select_missing_s4_shots(settings, db, store, blobs, run_id)
         orchestrator.approve(sr["id"])
 
     # Now S7 auto-approves (gate_required=False) and S8 pauses at awaiting_review (gate_required=True, optional=True)

@@ -5,6 +5,7 @@ import json
 import shutil
 from importlib.metadata import version as package_version
 from pathlib import Path
+from typing import Optional
 
 import typer
 
@@ -24,6 +25,7 @@ from app.providers.runtime import CallContext
 from app.services.lineage import LineageService
 from app.services.orchestrator import PipelineOrchestrator
 from app.services.review import ReviewService
+from app.services.s4_assets import AssetBundleService
 from app.stages.models import Script, Storyboard
 from app.stages.registry import StageRegistry
 from app.storage.artifact_store import ArtifactStore
@@ -83,6 +85,18 @@ def _services(
         actor=settings.actor,
     )
     return store, blobs, lineage, review, orchestrator
+
+
+def _asset_bundle_service(
+    settings: Settings, database: Database, store: ArtifactStore, blobs: BlobStore
+) -> AssetBundleService:
+    return AssetBundleService(
+        settings=settings,
+        db=database,
+        artifact_store=store,
+        blobs=blobs,
+        actor=settings.actor,
+    )
 
 
 def _resolve_slot(database: Database, run_id: str, stage_key: str, slot: str | None) -> str:
@@ -798,8 +812,43 @@ def review_regenerate(
     ctx: typer.Context,
     run_id: str = typer.Argument(..., help="Run ID"),
     stage_key: str = typer.Argument(..., help="Stage Key"),
-    feedback: str = typer.Option(..., "--feedback", help="重新生成反馈意见"),
+    feedback: Optional[str] = typer.Option(None, "--feedback", help="重新生成反馈意见"),
+    shot: Optional[str] = typer.Option(None, "--shot", help="S4 局部重生成目标镜头 ID"),
+    voiceover: bool = typer.Option(False, "--voiceover", help="S4 局部重生成配音"),
+    voice: Optional[str] = typer.Option(None, "--voice", help="S4 配音重生成音色（仅与 --voiceover 联用）"),
+    speed: Optional[float] = typer.Option(None, "--speed", help="S4 配音重生成语速（仅与 --voiceover 联用）"),
 ) -> None:
+    is_local_s4 = shot is not None or voiceover
+    if stage_key != "S4":
+        if is_local_s4 or voice is not None or speed is not None:
+            typer.echo(f"--shot/--voiceover/--voice/--speed 仅适用于 S4 阶段，当前为 {stage_key}", err=True)
+            raise typer.Exit(code=1)
+        if feedback is None:
+            typer.echo("全阶段重新生成需要提供 --feedback 参数", err=True)
+            raise typer.Exit(code=1)
+    else:
+        if shot is not None and voiceover:
+            typer.echo("请勿同时指定 --shot 与 --voiceover", err=True)
+            raise typer.Exit(code=1)
+        if shot is not None:
+            if not shot.strip():
+                typer.echo("--shot 不能为空", err=True)
+                raise typer.Exit(code=1)
+            if voice is not None or speed is not None:
+                typer.echo("--voice/--speed 仅可与 --voiceover 联用，不能用于 --shot", err=True)
+                raise typer.Exit(code=1)
+        elif voiceover:
+            if speed is not None and speed <= 0:
+                typer.echo("--speed 必须大于 0", err=True)
+                raise typer.Exit(code=1)
+        else:
+            if voice is not None or speed is not None:
+                typer.echo("--voice/--speed 仅可与 --voiceover 联用", err=True)
+                raise typer.Exit(code=1)
+            if feedback is None:
+                typer.echo("全阶段重新生成需要提供 --feedback 参数（或使用 --shot / --voiceover 局部重生成）", err=True)
+                raise typer.Exit(code=1)
+
     settings = _settings(ctx)
     try:
         database = _database(settings)
@@ -815,6 +864,20 @@ def review_regenerate(
             raise typer.Exit(code=1)
 
         store, blobs, lineage, review, orchestrator = _services(settings, database)
+
+        if stage_key == "S4" and shot is not None:
+            asset_svc = _asset_bundle_service(settings, database, store, blobs)
+            asset_svc.regen_shot(run_id, shot.strip(), feedback_text=feedback or "")
+            typer.echo(f"regenerated shot {shot.strip()} for run {run_id} (stage S4)")
+            return
+
+        if stage_key == "S4" and voiceover:
+            asset_svc = _asset_bundle_service(settings, database, store, blobs)
+            asset_svc.regen_voiceover(run_id, voice=voice, speed=speed)
+            typer.echo(f"regenerated voiceover for run {run_id} (stage S4)")
+            return
+
+        assert feedback is not None
         res = review.regenerate(latest_sr["id"], feedback_text=feedback)
 
         run = RunRepo(database).get(run_id)
@@ -827,22 +890,83 @@ def review_regenerate(
         )
         if advanced:
             typer.echo(f"auto advanced stages: {', '.join(advanced)}")
-    except PipelineError as exc:
+    except (PipelineError, ValueError) as exc:
         typer.echo(f"请求重新生成失败: {exc}", err=True)
         raise typer.Exit(code=1)
     finally:
         database.close()
 
 
+def _parse_s4_picks(
+    shot: Optional[str],
+    candidate: Optional[int],
+    pick: Optional[list[str]],
+) -> list[tuple[str, int]]:
+    if pick and (shot is not None or candidate is not None):
+        raise ValueError("请勿同时混用 --shot/--candidate 与 --pick")
+    if shot is not None or candidate is not None:
+        if shot is None or candidate is None:
+            raise ValueError("S4 选片需同时提供 --shot 和 --candidate")
+        shot_id = shot.strip()
+        if not shot_id:
+            raise ValueError("--shot 不能为空")
+        if candidate < 0:
+            raise ValueError(f"候选索引不能为负数: {candidate}")
+        return [(shot_id, candidate)]
+    if not pick:
+        raise ValueError("S4 选片请提供 --shot <shot_id> --candidate <idx> 或 --pick <shot_id>=<idx>")
+
+    parsed: list[tuple[str, int]] = []
+    seen_shots: set[str] = set()
+    for raw_pick in pick:
+        if "=" not in raw_pick:
+            raise ValueError(f"无效的 --pick 格式: '{raw_pick}'，应为 <shot_id>=<idx>")
+        shot_part, idx_part = raw_pick.split("=", 1)
+        shot_id = shot_part.strip()
+        idx_str = idx_part.strip()
+        if not shot_id or not idx_str:
+            raise ValueError(f"无效的 --pick 格式: '{raw_pick}'，应为 <shot_id>=<idx>")
+        try:
+            idx = int(idx_str)
+        except ValueError as exc:
+            raise ValueError(f"无效的候选索引: '{raw_pick}'，索引必须为整数") from exc
+        if idx < 0:
+            raise ValueError(f"候选索引不能为负数: '{raw_pick}'")
+        if shot_id in seen_shots:
+            raise ValueError(f"重复指定了镜头 '{shot_id}'")
+        seen_shots.add(shot_id)
+        parsed.append((shot_id, idx))
+    return parsed
+
+
 @review_app.command("select")
 def review_select(
     ctx: typer.Context,
     run_id: str = typer.Argument(..., help="Run ID"),
-    stage_key: str = typer.Argument(..., help="Stage Key (必须为 S1)"),
-    option: list[str] = typer.Option(..., "--option", "-o", help="选定的创意方向 ID (最多选2个)"),
+    stage_key: str = typer.Argument(..., help="Stage Key (S1 或 S4)"),
+    option: Optional[list[str]] = typer.Option(None, "--option", "-o", help="选定的创意方向 ID (S1 适用，最多选2个)"),
+    shot: Optional[str] = typer.Option(None, "--shot", help="S4 选片镜头 ID"),
+    candidate: Optional[int] = typer.Option(None, "--candidate", help="S4 选片候选索引"),
+    pick: Optional[list[str]] = typer.Option(None, "--pick", help="S4 批量选片，格式 <shot_id>=<idx>，可重复"),
 ) -> None:
-    if stage_key != "S1":
-        typer.echo(f"select 命令仅适用于 S1 阶段创意方向选择，当前为 {stage_key}", err=True)
+    if stage_key == "S1":
+        if shot is not None or candidate is not None or pick:
+            typer.echo("S1 阶段仅支持 --option/-o 选择创意方向，不支持 --shot/--candidate/--pick", err=True)
+            raise typer.Exit(code=1)
+        if not option:
+            typer.echo("S1 阶段需要通过 --option/-o 指定至少 1 个创意方向 ID", err=True)
+            raise typer.Exit(code=1)
+    elif stage_key == "S4":
+        if option:
+            typer.echo("S4 阶段仅支持 --shot/--candidate 或 --pick，不支持 --option/-o", err=True)
+            raise typer.Exit(code=1)
+        try:
+            s4_picks = _parse_s4_picks(shot, candidate, pick)
+        except ValueError as exc:
+            typer.echo(f"选片参数错误: {exc}", err=True)
+            raise typer.Exit(code=1)
+    else:
+        typer.echo(f"select 命令仅适用于 S1（创意方向）或 S4（素材选片），当前为 {stage_key}", err=True)
         raise typer.Exit(code=1)
 
     settings = _settings(ctx)
@@ -854,6 +978,14 @@ def review_select(
 
     try:
         store, blobs, lineage, review, orchestrator = _services(settings, database)
+        if stage_key == "S4":
+            asset_svc = _asset_bundle_service(settings, database, store, blobs)
+            for shot_id, idx in s4_picks:
+                asset_svc.select_shot(run_id, shot_id, idx)
+                typer.echo(f"selected candidate {idx} for shot {shot_id} (run {run_id})")
+            return
+
+        assert option is not None
         run_ids = review.select_creative_option(run_id, option)
         if len(run_ids) == 1:
             typer.echo(f"selected option {option[0]} for run {run_id}")
@@ -873,7 +1005,48 @@ def review_select(
                     if advanced:
                         typer.echo(f"run {rid} auto advanced stages: {', '.join(advanced)}")
     except (PipelineError, ValueError) as exc:
-        typer.echo(f"选择创意方向失败: {exc}", err=True)
+        label = "选片失败" if stage_key == "S4" else "选择创意方向失败"
+        typer.echo(f"{label}: {exc}", err=True)
+        raise typer.Exit(code=1)
+    finally:
+        database.close()
+
+
+@review_app.command("upload")
+def review_upload(
+    ctx: typer.Context,
+    run_id: str = typer.Argument(..., help="Run ID"),
+    stage_key: str = typer.Argument(..., help="Stage Key (必须为 S4)"),
+    shot: str = typer.Option(..., "--shot", help="目标镜头 ID"),
+    file: Path = typer.Option(..., "--file", help="本地替换素材文件路径"),
+    note: str = typer.Option("", "--note", help="替换说明备注"),
+) -> None:
+    if stage_key != "S4":
+        typer.echo(f"upload 命令仅适用于 S4 阶段镜头素材替换，当前为 {stage_key}", err=True)
+        raise typer.Exit(code=1)
+    shot_id = shot.strip()
+    if not shot_id:
+        typer.echo("--shot 不能为空", err=True)
+        raise typer.Exit(code=1)
+    if not file.is_file():
+        typer.echo(f"素材文件不存在: {file}", err=True)
+        raise typer.Exit(code=1)
+
+    settings = _settings(ctx)
+    try:
+        database = _database(settings)
+    except PipelineError as exc:
+        typer.echo(f"初始化数据库失败: {exc}", err=True)
+        raise typer.Exit(code=1)
+
+    try:
+        store, blobs, _, _, _ = _services(settings, database)
+        asset_svc = _asset_bundle_service(settings, database, store, blobs)
+        bundle = asset_svc.upload_shot(run_id, shot_id, file, note=note)
+        sel = bundle.selections[shot_id]
+        typer.echo(f"uploaded shot {shot_id} for run {run_id}: {sel.media_path}")
+    except (PipelineError, ValueError) as exc:
+        typer.echo(f"上传替换素材失败: {exc}", err=True)
         raise typer.Exit(code=1)
     finally:
         database.close()

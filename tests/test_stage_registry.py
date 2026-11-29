@@ -85,7 +85,7 @@ def test_builtin_stage_properties() -> None:
             "gate_required": True,
             "optional": False,
             "input_keys": ["S3"],
-            "output_slots": ["shot_clips", "voiceover"],
+            "output_slots": ["asset_bundle"],
         },
         "S5": {
             "order": 5,
@@ -93,7 +93,7 @@ def test_builtin_stage_properties() -> None:
             "gate_required": True,
             "optional": False,
             "input_keys": ["S4"],
-            "output_slots": ["draft_video", "cover_image"],
+            "output_slots": ["composed_video"],
         },
         "S6": {
             "order": 6,
@@ -158,7 +158,7 @@ def test_get_unknown_stage_raises_not_found_error() -> None:
 
 
 def test_placeholder_runners_produce_valid_payloads() -> None:
-    placeholder_stages = [s for s in BUILTIN_STAGES if s.key in ("S4", "S5", "S6", "S7", "S8")]
+    placeholder_stages = [s for s in BUILTIN_STAGES if s.key in ("S6", "S7", "S8")]
     for stage in placeholder_stages:
         ctx = _dummy_context(stage.key)
         result = stage.runner(ctx)

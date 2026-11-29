@@ -569,12 +569,26 @@ class ReviewService:
             if s1_art is None or int(s1_art["active_version"]) == 0:
                 raise NotFoundError("Creative angles artifact not found for S1")
 
-            payload = self._store.read_json(s1_art["id"], int(s1_art["active_version"]))
+            old_version = int(s1_art["active_version"])
+            payload = self._store.read_json(s1_art["id"], old_version)
             options = payload.get("options", [])
             avail_ids = [opt.get("id") for opt in options]
             for opt_id in selected_option_ids:
                 if opt_id not in avail_ids:
                     raise ValueError(f"Option ID '{opt_id}' not found in creative options: {avail_ids}")
+
+            parent_rows = self._db.query(
+                "SELECT parent_type, parent_id, parent_version FROM lineage_edge WHERE child_artifact_id = ? AND child_version = ?",
+                (s1_art["id"], old_version),
+            )
+            direct_parents = [
+                ParentRef(
+                    parent_type=p["parent_type"],
+                    parent_id=p["parent_id"],
+                    parent_version=int(p["parent_version"]),
+                )
+                for p in parent_rows
+            ]
 
             # 1. Update main run S1 with option 0
             payload["selected_option_ids"] = [selected_option_ids[0]]
@@ -584,6 +598,7 @@ class ReviewService:
                 created_by_type="human",
                 created_by=self._actor,
                 stage_run_id=s1_sr["id"],
+                parents=direct_parents,
             )
             self.approve(s1_sr["id"], note=f"Selected creative option {selected_option_ids[0]}")
 
