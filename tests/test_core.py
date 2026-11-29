@@ -1,15 +1,18 @@
 import json
 import logging
 import os
+import subprocess
 from pathlib import Path
 
 import pytest
 
 from app.core.config import Settings, load_settings
 from app.core.errors import ConfigError
+from app.core.events import EventType
 from app.core.ffmpeg import resolve_ffmpeg
 from app.core.ids import new_id, new_trace_id
 from app.core.logging import bind_context, clear_context, configure_logging, get_logger
+from app.core.media import probe_video_specs
 
 
 def test_new_id_prefix_and_unique() -> None:
@@ -89,3 +92,73 @@ def test_config_unknown_key_rejected(tmp_path: Path) -> None:
     config.write_text("[outpt]\nwidth = 720\n", encoding="utf-8")
     with pytest.raises(ConfigError):
         load_settings(config)
+
+
+def test_load_settings_repo_config_m4_sections() -> None:
+    repo_config = Path(__file__).resolve().parent.parent / "config.toml"
+    settings = load_settings(repo_config)
+    assert settings.providers.edge_tts.voice == "zh-CN-XiaoxiaoNeural"
+    assert settings.providers.edge_tts.rate == "+0%"
+    assert settings.providers.edge_tts.volume == "+0%"
+    assert settings.compose.template == "vertical_9x16"
+    assert settings.compose.bgm_volume == 0.25
+    assert settings.compose.ducking_threshold == 0.03
+    assert settings.compose.ducking_ratio == 6.0
+    assert settings.compose.ducking_attack_ms == 20
+    assert settings.compose.ducking_release_ms == 250
+    assert settings.compose.loudnorm_i == -16.0
+    assert settings.compose.xfade_duration_s == 0.3
+    assert settings.compose.preview_watermark_text == "预览 PREVIEW"
+    assert settings.compose.cta_duration_s == 3.0
+    assert "edge-tts" in settings.pricing.models
+    assert EventType.SUBJOB_FAILED == "subjob_failed"
+    assert EventType.SHOT_SELECTED == "shot_selected"
+    assert EventType.ASSET_UPLOADED == "asset_uploaded"
+    assert EventType.COMPOSE_EXECUTED == "compose_executed"
+
+
+def test_probe_video_specs_parses_ffprobe_output(tmp_path: Path, monkeypatch) -> None:
+    video_file = tmp_path / "sample.mp4"
+    video_file.write_bytes(b"\x00" * 4800)
+
+    ffprobe_payload = {
+        "format": {
+            "duration": "6.500000",
+            "bit_rate": "6500000",
+        },
+        "streams": [
+            {
+                "codec_type": "video",
+                "codec_name": "h264",
+                "width": 1080,
+                "height": 1920,
+                "r_frame_rate": "30000/1001",
+            },
+            {
+                "codec_type": "audio",
+                "codec_name": "aac",
+            },
+        ],
+    }
+
+    def fake_run_media_tool(argv: list[str], timeout_s: float) -> subprocess.CompletedProcess[str]:
+        assert "-show_format" in argv
+        assert "-show_streams" in argv
+        assert str(video_file) in argv
+        return subprocess.CompletedProcess(
+            args=argv,
+            returncode=0,
+            stdout=json.dumps(ffprobe_payload),
+            stderr="",
+        )
+
+    monkeypatch.setattr("app.core.media.run_media_tool", fake_run_media_tool)
+    specs = probe_video_specs(video_file)
+    assert specs.width == 1080
+    assert specs.height == 1920
+    assert specs.fps == pytest.approx(30000 / 1001)
+    assert specs.duration_s == 6.5
+    assert specs.bitrate_kbps == 6500.0
+    assert specs.size_bytes == 4800
+    assert specs.video_codec == "h264"
+    assert specs.audio_codec == "aac"

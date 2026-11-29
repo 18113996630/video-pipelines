@@ -66,6 +66,29 @@ class AgyCliConfig(BaseModel):
     binary: str = "agy"
 
 
+class EdgeTtsConfig(BaseModel):
+    model_config = ConfigDict(extra="forbid")
+
+    voice: str = "zh-CN-XiaoxiaoNeural"
+    rate: str = "+0%"
+    volume: str = "+0%"
+
+
+class ComposeConfig(BaseModel):
+    model_config = ConfigDict(extra="forbid")
+
+    template: str = "vertical_9x16"
+    bgm_volume: float = 0.25
+    ducking_threshold: float = 0.03
+    ducking_ratio: float = 6.0
+    ducking_attack_ms: int = 20
+    ducking_release_ms: int = 250
+    loudnorm_i: float = -16.0
+    xfade_duration_s: float = 0.3
+    preview_watermark_text: str = "预览 PREVIEW"
+    cta_duration_s: float = 3.0
+
+
 class ProvidersConfig(BaseModel):
     model_config = ConfigDict(extra="forbid")
 
@@ -77,6 +100,7 @@ class ProvidersConfig(BaseModel):
     ocr: str = "mock"
     overrides: dict[str, dict[str, str]] = Field(default_factory=dict)
     agy_cli: AgyCliConfig = Field(default_factory=AgyCliConfig)
+    edge_tts: EdgeTtsConfig = Field(default_factory=EdgeTtsConfig)
 
 
 class ModelPrice(BaseModel):
@@ -129,6 +153,7 @@ class Settings(BaseModel):
     pipeline: PipelineConfig = Field(default_factory=PipelineConfig)
     logging: LoggingConfig = Field(default_factory=LoggingConfig)
     ffmpeg: FfmpegConfig = Field(default_factory=FfmpegConfig)
+    compose: ComposeConfig = Field(default_factory=ComposeConfig)
     pricing: PricingConfig = Field(default_factory=PricingConfig)
 
     @model_validator(mode="after")

@@ -25,6 +25,10 @@ class EventType:
     EXPORT = "export"
     METRIC_INGEST = "metric_ingest"
     ASSET_IMPORTED = "asset_imported"
+    ASSET_UPLOADED = "asset_uploaded"
+    SHOT_SELECTED = "shot_selected"
+    SUBJOB_FAILED = "subjob_failed"
+    COMPOSE_EXECUTED = "compose_executed"
     RUN_CREATED = "run_created"
     RUN_COMPLETED = "run_completed"
 

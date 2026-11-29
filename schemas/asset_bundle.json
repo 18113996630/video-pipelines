@@ -1,0 +1,404 @@
+{
+  "$defs": {
+    "RecordingClip": {
+      "properties": {
+        "asset_id": {
+          "anyOf": [
+            {
+              "type": "string"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": null,
+          "title": "Asset Id"
+        },
+        "blob_sha": {
+          "title": "Blob Sha",
+          "type": "string"
+        },
+        "duration_s": {
+          "exclusiveMinimum": 0,
+          "title": "Duration S",
+          "type": "number"
+        },
+        "preview_path": {
+          "title": "Preview Path",
+          "type": "string"
+        },
+        "resolution": {
+          "maxItems": 2,
+          "minItems": 2,
+          "prefixItems": [
+            {
+              "type": "integer"
+            },
+            {
+              "type": "integer"
+            }
+          ],
+          "title": "Resolution",
+          "type": "array"
+        },
+        "shot_id": {
+          "title": "Shot Id",
+          "type": "string"
+        },
+        "source_type": {
+          "enum": [
+            "real_recording",
+            "ai_generated",
+            "template",
+            "stock"
+          ],
+          "title": "Source Type",
+          "type": "string"
+        },
+        "span": {
+          "anyOf": [
+            {
+              "$ref": "#/$defs/SourceSpan"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": null
+        }
+      },
+      "required": [
+        "shot_id",
+        "source_type",
+        "blob_sha",
+        "preview_path",
+        "duration_s",
+        "resolution"
+      ],
+      "title": "RecordingClip",
+      "type": "object"
+    },
+    "SegmentTiming": {
+      "properties": {
+        "audio_path": {
+          "title": "Audio Path",
+          "type": "string"
+        },
+        "duration_s": {
+          "exclusiveMinimum": 0,
+          "title": "Duration S",
+          "type": "number"
+        },
+        "end_s": {
+          "exclusiveMinimum": 0,
+          "title": "End S",
+          "type": "number"
+        },
+        "segment_idx": {
+          "minimum": 0,
+          "title": "Segment Idx",
+          "type": "integer"
+        },
+        "start_s": {
+          "minimum": 0,
+          "title": "Start S",
+          "type": "number"
+        },
+        "text": {
+          "title": "Text",
+          "type": "string"
+        }
+      },
+      "required": [
+        "segment_idx",
+        "text",
+        "start_s",
+        "end_s",
+        "duration_s",
+        "audio_path"
+      ],
+      "title": "SegmentTiming",
+      "type": "object"
+    },
+    "ShotCandidate": {
+      "properties": {
+        "blob_sha": {
+          "title": "Blob Sha",
+          "type": "string"
+        },
+        "candidate_idx": {
+          "minimum": 0,
+          "title": "Candidate Idx",
+          "type": "integer"
+        },
+        "cost_cny": {
+          "default": 0.0,
+          "minimum": 0.0,
+          "title": "Cost Cny",
+          "type": "number"
+        },
+        "duration_s": {
+          "exclusiveMinimum": 0,
+          "title": "Duration S",
+          "type": "number"
+        },
+        "model": {
+          "title": "Model",
+          "type": "string"
+        },
+        "params": {
+          "additionalProperties": true,
+          "title": "Params",
+          "type": "object"
+        },
+        "provider": {
+          "title": "Provider",
+          "type": "string"
+        },
+        "resolution": {
+          "maxItems": 2,
+          "minItems": 2,
+          "prefixItems": [
+            {
+              "type": "integer"
+            },
+            {
+              "type": "integer"
+            }
+          ],
+          "title": "Resolution",
+          "type": "array"
+        },
+        "seed": {
+          "title": "Seed",
+          "type": "integer"
+        },
+        "video_path": {
+          "title": "Video Path",
+          "type": "string"
+        }
+      },
+      "required": [
+        "candidate_idx",
+        "provider",
+        "model",
+        "params",
+        "seed",
+        "blob_sha",
+        "video_path",
+        "duration_s",
+        "resolution"
+      ],
+      "title": "ShotCandidate",
+      "type": "object"
+    },
+    "ShotSelection": {
+      "properties": {
+        "asset_ref": {
+          "anyOf": [
+            {
+              "type": "string"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": null,
+          "title": "Asset Ref"
+        },
+        "blob_sha": {
+          "title": "Blob Sha",
+          "type": "string"
+        },
+        "candidate_idx": {
+          "anyOf": [
+            {
+              "type": "integer"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": null,
+          "title": "Candidate Idx"
+        },
+        "duration_s": {
+          "exclusiveMinimum": 0,
+          "title": "Duration S",
+          "type": "number"
+        },
+        "is_manual_upload": {
+          "default": false,
+          "title": "Is Manual Upload",
+          "type": "boolean"
+        },
+        "media_path": {
+          "title": "Media Path",
+          "type": "string"
+        },
+        "resolved_source_type": {
+          "enum": [
+            "real_recording",
+            "ai_generated",
+            "template",
+            "stock",
+            "manual_upload"
+          ],
+          "title": "Resolved Source Type",
+          "type": "string"
+        },
+        "shot_id": {
+          "title": "Shot Id",
+          "type": "string"
+        }
+      },
+      "required": [
+        "shot_id",
+        "resolved_source_type",
+        "blob_sha",
+        "media_path",
+        "duration_s"
+      ],
+      "title": "ShotSelection",
+      "type": "object"
+    },
+    "SourceSpan": {
+      "properties": {
+        "end_s": {
+          "exclusiveMinimum": 0,
+          "title": "End S",
+          "type": "number"
+        },
+        "speed": {
+          "default": 1.0,
+          "exclusiveMinimum": 0,
+          "title": "Speed",
+          "type": "number"
+        },
+        "start_s": {
+          "minimum": 0,
+          "title": "Start S",
+          "type": "number"
+        }
+      },
+      "required": [
+        "start_s",
+        "end_s"
+      ],
+      "title": "SourceSpan",
+      "type": "object"
+    },
+    "VoiceoverTrack": {
+      "properties": {
+        "audio_path": {
+          "title": "Audio Path",
+          "type": "string"
+        },
+        "blob_sha": {
+          "title": "Blob Sha",
+          "type": "string"
+        },
+        "duration_s": {
+          "exclusiveMinimum": 0,
+          "title": "Duration S",
+          "type": "number"
+        },
+        "provider": {
+          "title": "Provider",
+          "type": "string"
+        },
+        "script_version_ref": {
+          "minimum": 1,
+          "title": "Script Version Ref",
+          "type": "integer"
+        },
+        "segment_timings": {
+          "items": {
+            "$ref": "#/$defs/SegmentTiming"
+          },
+          "title": "Segment Timings",
+          "type": "array"
+        },
+        "speed": {
+          "exclusiveMinimum": 0,
+          "title": "Speed",
+          "type": "number"
+        },
+        "voice": {
+          "title": "Voice",
+          "type": "string"
+        }
+      },
+      "required": [
+        "script_version_ref",
+        "voice",
+        "speed",
+        "provider",
+        "blob_sha",
+        "audio_path",
+        "duration_s",
+        "segment_timings"
+      ],
+      "title": "VoiceoverTrack",
+      "type": "object"
+    }
+  },
+  "properties": {
+    "candidates": {
+      "additionalProperties": {
+        "items": {
+          "$ref": "#/$defs/ShotCandidate"
+        },
+        "type": "array"
+      },
+      "title": "Candidates",
+      "type": "object"
+    },
+    "clips": {
+      "additionalProperties": {
+        "$ref": "#/$defs/RecordingClip"
+      },
+      "title": "Clips",
+      "type": "object"
+    },
+    "selections": {
+      "additionalProperties": {
+        "$ref": "#/$defs/ShotSelection"
+      },
+      "title": "Selections",
+      "type": "object"
+    },
+    "shot_errors": {
+      "additionalProperties": {
+        "type": "string"
+      },
+      "title": "Shot Errors",
+      "type": "object"
+    },
+    "voiceover": {
+      "anyOf": [
+        {
+          "$ref": "#/$defs/VoiceoverTrack"
+        },
+        {
+          "type": "null"
+        }
+      ],
+      "default": null
+    },
+    "voiceover_error": {
+      "anyOf": [
+        {
+          "type": "string"
+        },
+        {
+          "type": "null"
+        }
+      ],
+      "default": null,
+      "title": "Voiceover Error"
+    }
+  },
+  "title": "AssetBundle",
+  "type": "object"
+}

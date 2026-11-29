@@ -1,0 +1,414 @@
+{
+  "$defs": {
+    "AudioMixSpec": {
+      "properties": {
+        "bgm_path": {
+          "anyOf": [
+            {
+              "type": "string"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": null,
+          "title": "Bgm Path"
+        },
+        "bgm_volume": {
+          "default": 0.25,
+          "minimum": 0.0,
+          "title": "Bgm Volume",
+          "type": "number"
+        },
+        "ducking_attack_ms": {
+          "default": 20,
+          "minimum": 0,
+          "title": "Ducking Attack Ms",
+          "type": "integer"
+        },
+        "ducking_ratio": {
+          "default": 6.0,
+          "minimum": 1.0,
+          "title": "Ducking Ratio",
+          "type": "number"
+        },
+        "ducking_release_ms": {
+          "default": 250,
+          "minimum": 0,
+          "title": "Ducking Release Ms",
+          "type": "integer"
+        },
+        "ducking_threshold": {
+          "default": 0.03,
+          "exclusiveMinimum": 0.0,
+          "maximum": 1.0,
+          "title": "Ducking Threshold",
+          "type": "number"
+        },
+        "loudnorm_i": {
+          "default": -16.0,
+          "exclusiveMaximum": 0.0,
+          "title": "Loudnorm I",
+          "type": "number"
+        },
+        "voiceover_path": {
+          "title": "Voiceover Path",
+          "type": "string"
+        }
+      },
+      "required": [
+        "voiceover_path"
+      ],
+      "title": "AudioMixSpec",
+      "type": "object"
+    },
+    "ComposePlan": {
+      "properties": {
+        "ai_label_declared": {
+          "default": true,
+          "title": "Ai Label Declared",
+          "type": "boolean"
+        },
+        "audio_mix": {
+          "$ref": "#/$defs/AudioMixSpec"
+        },
+        "fps": {
+          "exclusiveMinimum": 0,
+          "title": "Fps",
+          "type": "integer"
+        },
+        "height": {
+          "exclusiveMinimum": 0,
+          "title": "Height",
+          "type": "integer"
+        },
+        "overlays": {
+          "items": {
+            "$ref": "#/$defs/OverlaySpec"
+          },
+          "title": "Overlays",
+          "type": "array"
+        },
+        "subtitle_ass_path": {
+          "title": "Subtitle Ass Path",
+          "type": "string"
+        },
+        "template_id": {
+          "title": "Template Id",
+          "type": "string"
+        },
+        "template_version": {
+          "title": "Template Version",
+          "type": "string"
+        },
+        "timeline": {
+          "items": {
+            "$ref": "#/$defs/TimelineItem"
+          },
+          "minItems": 1,
+          "title": "Timeline",
+          "type": "array"
+        },
+        "total_duration_s": {
+          "exclusiveMinimum": 0,
+          "title": "Total Duration S",
+          "type": "number"
+        },
+        "width": {
+          "exclusiveMinimum": 0,
+          "title": "Width",
+          "type": "integer"
+        }
+      },
+      "required": [
+        "template_id",
+        "template_version",
+        "width",
+        "height",
+        "fps",
+        "total_duration_s",
+        "timeline",
+        "subtitle_ass_path",
+        "audio_mix"
+      ],
+      "title": "ComposePlan",
+      "type": "object"
+    },
+    "OverlaySpec": {
+      "properties": {
+        "asset_path": {
+          "anyOf": [
+            {
+              "type": "string"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": null,
+          "title": "Asset Path"
+        },
+        "end_s": {
+          "anyOf": [
+            {
+              "type": "number"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": null,
+          "title": "End S"
+        },
+        "height": {
+          "anyOf": [
+            {
+              "exclusiveMinimum": 0,
+              "type": "integer"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": null,
+          "title": "Height"
+        },
+        "kind": {
+          "enum": [
+            "phone_frame",
+            "logo",
+            "cta",
+            "watermark"
+          ],
+          "title": "Kind",
+          "type": "string"
+        },
+        "start_s": {
+          "default": 0.0,
+          "minimum": 0,
+          "title": "Start S",
+          "type": "number"
+        },
+        "style": {
+          "additionalProperties": true,
+          "title": "Style",
+          "type": "object"
+        },
+        "text": {
+          "anyOf": [
+            {
+              "type": "string"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": null,
+          "title": "Text"
+        },
+        "width": {
+          "anyOf": [
+            {
+              "exclusiveMinimum": 0,
+              "type": "integer"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": null,
+          "title": "Width"
+        },
+        "x": {
+          "title": "X",
+          "type": "integer"
+        },
+        "y": {
+          "title": "Y",
+          "type": "integer"
+        }
+      },
+      "required": [
+        "kind",
+        "x",
+        "y"
+      ],
+      "title": "OverlaySpec",
+      "type": "object"
+    },
+    "TimelineItem": {
+      "properties": {
+        "end_s": {
+          "exclusiveMinimum": 0,
+          "title": "End S",
+          "type": "number"
+        },
+        "fit_mode": {
+          "enum": [
+            "trim",
+            "slow",
+            "loop",
+            "freeze"
+          ],
+          "title": "Fit Mode",
+          "type": "string"
+        },
+        "resolved_source_type": {
+          "title": "Resolved Source Type",
+          "type": "string"
+        },
+        "segment_idx": {
+          "minimum": 0,
+          "title": "Segment Idx",
+          "type": "integer"
+        },
+        "shot_id": {
+          "title": "Shot Id",
+          "type": "string"
+        },
+        "source_duration_s": {
+          "exclusiveMinimum": 0,
+          "title": "Source Duration S",
+          "type": "number"
+        },
+        "source_path": {
+          "title": "Source Path",
+          "type": "string"
+        },
+        "start_s": {
+          "minimum": 0,
+          "title": "Start S",
+          "type": "number"
+        },
+        "target_duration_s": {
+          "exclusiveMinimum": 0,
+          "title": "Target Duration S",
+          "type": "number"
+        },
+        "transition": {
+          "enum": [
+            "cut",
+            "crossfade",
+            "slide"
+          ],
+          "title": "Transition",
+          "type": "string"
+        },
+        "ui_visible": {
+          "title": "Ui Visible",
+          "type": "boolean"
+        }
+      },
+      "required": [
+        "shot_id",
+        "segment_idx",
+        "source_path",
+        "resolved_source_type",
+        "ui_visible",
+        "source_duration_s",
+        "target_duration_s",
+        "fit_mode",
+        "transition",
+        "start_s",
+        "end_s"
+      ],
+      "title": "TimelineItem",
+      "type": "object"
+    },
+    "VideoSpecs": {
+      "properties": {
+        "audio_codec": {
+          "anyOf": [
+            {
+              "type": "string"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": null,
+          "title": "Audio Codec"
+        },
+        "bitrate_kbps": {
+          "minimum": 0,
+          "title": "Bitrate Kbps",
+          "type": "number"
+        },
+        "duration_s": {
+          "exclusiveMinimum": 0,
+          "title": "Duration S",
+          "type": "number"
+        },
+        "fps": {
+          "exclusiveMinimum": 0,
+          "title": "Fps",
+          "type": "number"
+        },
+        "height": {
+          "exclusiveMinimum": 0,
+          "title": "Height",
+          "type": "integer"
+        },
+        "size_bytes": {
+          "minimum": 0,
+          "title": "Size Bytes",
+          "type": "integer"
+        },
+        "video_codec": {
+          "title": "Video Codec",
+          "type": "string"
+        },
+        "width": {
+          "exclusiveMinimum": 0,
+          "title": "Width",
+          "type": "integer"
+        }
+      },
+      "required": [
+        "width",
+        "height",
+        "fps",
+        "duration_s",
+        "bitrate_kbps",
+        "size_bytes",
+        "video_codec"
+      ],
+      "title": "VideoSpecs",
+      "type": "object"
+    }
+  },
+  "properties": {
+    "compose_plan": {
+      "$ref": "#/$defs/ComposePlan"
+    },
+    "final_blob_sha": {
+      "title": "Final Blob Sha",
+      "type": "string"
+    },
+    "final_path": {
+      "title": "Final Path",
+      "type": "string"
+    },
+    "preview_blob_sha": {
+      "title": "Preview Blob Sha",
+      "type": "string"
+    },
+    "preview_path": {
+      "title": "Preview Path",
+      "type": "string"
+    },
+    "specs": {
+      "$ref": "#/$defs/VideoSpecs"
+    }
+  },
+  "required": [
+    "compose_plan",
+    "preview_path",
+    "preview_blob_sha",
+    "final_path",
+    "final_blob_sha",
+    "specs"
+  ],
+  "title": "ComposedVideo",
+  "type": "object"
+}

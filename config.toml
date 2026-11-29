@@ -48,6 +48,11 @@ ocr = "mock"
 model = "claude-sonnet-4-6"
 binary = "agy"
 
+[providers.edge_tts]
+voice = "zh-CN-XiaoxiaoNeural"
+rate = "+0%"
+volume = "+0%"
+
 [pipeline]
 stages = ["S0", "S1", "S2", "S3", "S4", "S5", "S6", "S7", "S8"]
 
@@ -57,6 +62,18 @@ level = "INFO"
 [ffmpeg]
 binary = "auto"
 probe_binary = "auto"
+
+[compose]
+template = "vertical_9x16"
+bgm_volume = 0.25
+ducking_threshold = 0.03
+ducking_ratio = 6.0
+ducking_attack_ms = 20
+ducking_release_ms = 250
+loudnorm_i = -16.0
+xfade_duration_s = 0.3
+preview_watermark_text = "预览 PREVIEW"
+cta_duration_s = 3.0
 
 [pricing.models."mock-llm"]
 input_cny_per_mtok = 0.0
@@ -77,6 +94,9 @@ per_second_cny = 0.0
 
 [pricing.models."mock-ocr"]
 per_call_cny = 0.0
+
+[pricing.models."edge-tts"]
+per_second_cny = 0.0
 
 [pricing.models."claude-sonnet-4-6"]
 input_cny_per_mtok = 21.6

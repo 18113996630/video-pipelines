@@ -1,0 +1,18 @@
+{
+  "id": "vertical_9x16",
+  "version": "v1",
+  "canvas": {"width": 1080, "height": 1920, "bg_color": "#0B1220"},
+  "phone_frame": {
+    "enabled": true,
+    "asset_kind": "frame_overlay",
+    "box_width": 860,
+    "box_height": 1500,
+    "screen_width": 816,
+    "screen_height": 1456,
+    "x": 110,
+    "y": 150
+  },
+  "logo": {"width": 120, "height": 120, "margin_x": 0, "margin_y": 0},
+  "cta": {"height": 128, "padding_x": 48, "font_size": 44, "bottom_offset": 180},
+  "watermark": {"font_size": 36, "x": 60, "y": 260, "alpha": 0.45}
+}

@@ -1,6 +1,6 @@
 from __future__ import annotations
 
-from typing import Literal
+from typing import Any, Literal
 
 from pydantic import BaseModel, Field, model_validator
 
@@ -189,12 +189,168 @@ class FactCheckReport(BaseModel):
         return self
 
 
+class ShotCandidate(BaseModel):
+    candidate_idx: int = Field(ge=0)
+    provider: str
+    model: str
+    params: dict[str, Any]
+    seed: int
+    blob_sha: str
+    video_path: str
+    duration_s: float = Field(gt=0)
+    resolution: tuple[int, int]
+    cost_cny: float = Field(default=0.0, ge=0.0)
+
+
+class RecordingClip(BaseModel):
+    shot_id: str
+    source_type: SourceType
+    asset_id: str | None = None
+    span: SourceSpan | None = None
+    blob_sha: str
+    preview_path: str
+    duration_s: float = Field(gt=0)
+    resolution: tuple[int, int]
+
+
+class SegmentTiming(BaseModel):
+    segment_idx: int = Field(ge=0)
+    text: str
+    start_s: float = Field(ge=0)
+    end_s: float = Field(gt=0)
+    duration_s: float = Field(gt=0)
+    audio_path: str
+
+    @model_validator(mode="after")
+    def timing_ordered(self) -> SegmentTiming:
+        if self.end_s <= self.start_s:
+            raise ValueError("segment timing end_s must be greater than start_s")
+        return self
+
+
+class VoiceoverTrack(BaseModel):
+    script_version_ref: int = Field(ge=1)
+    voice: str
+    speed: float = Field(gt=0)
+    provider: str
+    blob_sha: str
+    audio_path: str
+    duration_s: float = Field(gt=0)
+    segment_timings: list[SegmentTiming]
+
+
+class ShotSelection(BaseModel):
+    shot_id: str
+    resolved_source_type: Literal["real_recording", "ai_generated", "template", "stock", "manual_upload"]
+    candidate_idx: int | None = None
+    asset_ref: str | None = None
+    blob_sha: str
+    media_path: str
+    duration_s: float = Field(gt=0)
+    is_manual_upload: bool = False
+
+
+class AssetBundle(BaseModel):
+    candidates: dict[str, list[ShotCandidate]] = Field(default_factory=dict)
+    clips: dict[str, RecordingClip] = Field(default_factory=dict)
+    voiceover: VoiceoverTrack | None = None
+    selections: dict[str, ShotSelection] = Field(default_factory=dict)
+    shot_errors: dict[str, str] = Field(default_factory=dict)
+    voiceover_error: str | None = None
+
+
+class TimelineItem(BaseModel):
+    shot_id: str
+    segment_idx: int = Field(ge=0)
+    source_path: str
+    resolved_source_type: str
+    ui_visible: bool
+    source_duration_s: float = Field(gt=0)
+    target_duration_s: float = Field(gt=0)
+    fit_mode: Literal["trim", "slow", "loop", "freeze"]
+    transition: Literal["cut", "crossfade", "slide"]
+    start_s: float = Field(ge=0)
+    end_s: float = Field(gt=0)
+
+    @model_validator(mode="after")
+    def span_ordered(self) -> TimelineItem:
+        if self.end_s <= self.start_s:
+            raise ValueError("timeline item end_s must be greater than start_s")
+        return self
+
+
+class OverlaySpec(BaseModel):
+    kind: Literal["phone_frame", "logo", "cta", "watermark"]
+    asset_path: str | None = None
+    text: str | None = None
+    x: int
+    y: int
+    width: int | None = Field(default=None, gt=0)
+    height: int | None = Field(default=None, gt=0)
+    start_s: float = Field(default=0.0, ge=0)
+    end_s: float | None = None
+    style: dict[str, Any] = Field(default_factory=dict)
+
+    @model_validator(mode="after")
+    def overlay_span_ordered(self) -> OverlaySpec:
+        if self.end_s is not None and self.end_s <= self.start_s:
+            raise ValueError("overlay end_s must be greater than start_s")
+        return self
+
+
+class AudioMixSpec(BaseModel):
+    voiceover_path: str
+    bgm_path: str | None = None
+    bgm_volume: float = Field(default=0.25, ge=0.0)
+    ducking_threshold: float = Field(default=0.03, gt=0.0, le=1.0)
+    ducking_ratio: float = Field(default=6.0, ge=1.0)
+    ducking_attack_ms: int = Field(default=20, ge=0)
+    ducking_release_ms: int = Field(default=250, ge=0)
+    loudnorm_i: float = Field(default=-16.0, lt=0.0)
+
+
+class ComposePlan(BaseModel):
+    template_id: str
+    template_version: str
+    width: int = Field(gt=0)
+    height: int = Field(gt=0)
+    fps: int = Field(gt=0)
+    total_duration_s: float = Field(gt=0)
+    timeline: list[TimelineItem] = Field(min_length=1)
+    subtitle_ass_path: str
+    overlays: list[OverlaySpec] = Field(default_factory=list)
+    audio_mix: AudioMixSpec
+    ai_label_declared: bool = True
+
+
+class VideoSpecs(BaseModel):
+    width: int = Field(gt=0)
+    height: int = Field(gt=0)
+    fps: float = Field(gt=0)
+    duration_s: float = Field(gt=0)
+    bitrate_kbps: float = Field(ge=0)
+    size_bytes: int = Field(ge=0)
+    video_codec: str
+    audio_codec: str | None = None
+
+
+class ComposedVideo(BaseModel):
+    compose_plan: ComposePlan
+    preview_path: str
+    preview_blob_sha: str
+    final_path: str
+    final_blob_sha: str
+    specs: VideoSpecs
+
+
 EXPORT_MODELS: dict[str, type[BaseModel]] = {
     "brief": Brief,
     "creative_directions": CreativeDirections,
     "fact_check_report": FactCheckReport,
     "script": Script,
     "storyboard": Storyboard,
+    "asset_bundle": AssetBundle,
+    "composed_video": ComposedVideo,
     "product_profile": ProductProfile,
     "brand_kit": BrandKit,
     "media_asset": MediaAsset,
