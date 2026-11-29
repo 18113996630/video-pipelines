@@ -1,5 +1,6 @@
 from __future__ import annotations
 
+import math
 import shutil
 import sqlite3
 import zlib
@@ -385,7 +386,7 @@ class AssetBundleService:
             ]
             concat_list.write_text("".join(concat_lines), encoding="utf-8")
 
-            vo_path = media_dir / f"voiceover_v{vo_version}.wav"
+            vo_path = media_dir / f"voiceover_v{vo_version}_{job_tag}.wav"
             run_media_tool(
                 [
                     resolve_ffmpeg(self._settings.ffmpeg.binary),
@@ -644,6 +645,8 @@ class AssetBundleService:
 
         effective_voice = voice or (current_bundle.voiceover.voice if current_bundle.voiceover else None)
         effective_speed = speed if speed is not None else (current_bundle.voiceover.speed if current_bundle.voiceover else None)
+        if effective_speed is not None and (not math.isfinite(effective_speed) or effective_speed <= 0):
+            raise ValueError(f"Voiceover speed must be > 0, got {effective_speed}")
         media_dir = self._media_dir(run_id)
 
         vo_track, vo_err = self._build_voiceover(
@@ -732,14 +735,18 @@ class AssetBundleService:
             raise NotFoundError(f"Upload file not found: {file_path}")
 
         info = probe_media(file_path, ffprobe_binary=self._settings.ffmpeg.probe_binary)
-        if info.duration_s <= 0:
+        is_image = file_path.suffix.lower() in IMAGE_EXTENSIONS
+        if info.width is None or info.height is None or info.width <= 0 or info.height <= 0:
+            raise StorageError(f"Uploaded media file has no valid video/image stream: {file_path}")
+        if not is_image and info.duration_s <= 0:
             raise StorageError(f"Uploaded media file has invalid duration ({info.duration_s}): {file_path}")
 
         with self._db.transaction():
             sr = self._require_editable_s4(run_id)
             _, _, sb_data = self._read_active_artifact(run_id, "S3", "storyboard")
             storyboard = Storyboard.model_validate(sb_data)
-            if not any(s.id == shot_id for s in storyboard.shots):
+            target_shot = next((s for s in storyboard.shots if s.id == shot_id), None)
+            if target_shot is None:
                 raise NotFoundError(f"Shot '{shot_id}' not found in S3 storyboard")
 
             art_id, old_ver, bundle_data = self._read_active_artifact(run_id, "S4", "asset_bundle")
@@ -751,6 +758,7 @@ class AssetBundleService:
             shutil.copy2(file_path, target)
             blob_sha = self._blobs.put_file(target)
 
+            effective_duration_s = info.duration_s if info.duration_s > 0 else target_shot.duration_s
             bundle.selections[shot_id] = ShotSelection(
                 shot_id=shot_id,
                 resolved_source_type="manual_upload",
@@ -758,7 +766,7 @@ class AssetBundleService:
                 asset_ref=None,
                 blob_sha=blob_sha,
                 media_path=str(target),
-                duration_s=info.duration_s,
+                duration_s=effective_duration_s,
                 is_manual_upload=True,
             )
             bundle.shot_errors.pop(shot_id, None)

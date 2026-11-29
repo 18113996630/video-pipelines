@@ -8,7 +8,7 @@ from typing import Any
 import pytest
 
 from app.core.config import Settings
-from app.core.errors import IllegalTransitionError, NotFoundError
+from app.core.errors import IllegalTransitionError, NotFoundError, StorageError
 from app.core.events import EventType
 from app.core.media import MediaInfo
 from app.core.state_machine import StageStatus
@@ -575,3 +575,89 @@ def test_s4_regen_shot_pending_without_bundle_raises_before_provider(
 
     assert called is False
     assert JobRepo(db).list_for_stage_run(s4_sr_id) == []
+
+
+def test_s4_upload_shot_rejects_audio_only_file(
+    s4_env: dict[str, Any], tmp_path: Path
+) -> None:
+    run_id = _advance_to_s3_approved(s4_env)
+    db: Database = s4_env["db"]
+    store: ArtifactStore = s4_env["store"]
+    blobs: BlobStore = s4_env["blobs"]
+    settings: Settings = s4_env["settings"]
+
+    storyboard, _, _ = _load_s3_storyboard(db, store, run_id)
+    target_shot = storyboard.shots[0]
+    audio_file = tmp_path / "audio_only.wav"
+    audio_file.write_bytes(b"RIFF_AUDIO_ONLY")
+
+    svc = AssetBundleService(settings=settings, db=db, artifact_store=store, blobs=blobs, actor="editor")
+    with pytest.raises(StorageError, match="video|image|stream"):
+        svc.upload_shot(run_id, target_shot.id, audio_file)
+
+
+def test_s4_upload_shot_accepts_still_image(
+    s4_env: dict[str, Any], tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    run_id = _advance_to_s3_approved(s4_env)
+    db: Database = s4_env["db"]
+    store: ArtifactStore = s4_env["store"]
+    blobs: BlobStore = s4_env["blobs"]
+    settings: Settings = s4_env["settings"]
+
+    storyboard, _, _ = _load_s3_storyboard(db, store, run_id)
+    target_shot = next(s for s in storyboard.shots if s.source_type == "ai_generated")
+    png_file = tmp_path / "still_frame.png"
+    png_file.write_bytes(b"\x89PNG\r\n\x1a\nFAKE_PNG")
+
+    monkeypatch.setattr(
+        "app.services.s4_assets.probe_media",
+        lambda path, ffprobe_binary="auto": MediaInfo(
+            duration_s=0.0, width=1080, height=1920, codec="png"
+        ),
+    )
+
+    svc = AssetBundleService(settings=settings, db=db, artifact_store=store, blobs=blobs, actor="editor")
+    bundle = svc.upload_shot(run_id, target_shot.id, png_file, note="still upload")
+
+    selection = bundle.selections[target_shot.id]
+    assert selection.resolved_source_type == "manual_upload"
+    assert selection.is_manual_upload is True
+    assert selection.duration_s == target_shot.duration_s
+    assert Path(selection.media_path).suffix == ".png"
+
+
+def test_s4_voiceover_filename_includes_job_tag(s4_env: dict[str, Any]) -> None:
+    run_id = _advance_to_s3_approved(s4_env)
+    db: Database = s4_env["db"]
+    store: ArtifactStore = s4_env["store"]
+    blobs: BlobStore = s4_env["blobs"]
+    settings: Settings = s4_env["settings"]
+
+    bundle_v1, _ = _load_s4_bundle(db, store, run_id)
+    assert bundle_v1.voiceover is not None
+    vo_name_v1 = Path(bundle_v1.voiceover.audio_path).name
+    assert vo_name_v1 != "voiceover_v1.wav"
+    assert vo_name_v1.startswith("voiceover_v1_") and vo_name_v1.endswith(".wav")
+
+    svc = AssetBundleService(settings=settings, db=db, artifact_store=store, blobs=blobs, actor="editor")
+    bundle_v2 = svc.regen_voiceover(run_id, voice="zh-CN-YunxiNeural", speed=1.1)
+    assert bundle_v2.voiceover is not None
+    vo_name_v2 = Path(bundle_v2.voiceover.audio_path).name
+    assert vo_name_v2 != "voiceover_v2.wav"
+    assert vo_name_v2.startswith("voiceover_v2_") and vo_name_v2.endswith(".wav")
+
+
+def test_s4_regen_voiceover_rejects_non_positive_speed(s4_env: dict[str, Any]) -> None:
+    run_id = _advance_to_s3_approved(s4_env)
+    svc = AssetBundleService(
+        settings=s4_env["settings"],
+        db=s4_env["db"],
+        artifact_store=s4_env["store"],
+        blobs=s4_env["blobs"],
+        actor="editor",
+    )
+    with pytest.raises(ValueError, match="speed"):
+        svc.regen_voiceover(run_id, speed=0.0)
+    with pytest.raises(ValueError, match="speed"):
+        svc.regen_voiceover(run_id, speed=-1.0)
