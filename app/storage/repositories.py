@@ -387,3 +387,59 @@ class AssetRepo:
 
     def list_for_project(self, project_id: str) -> list[sqlite3.Row]:
         return self._db.query("SELECT * FROM asset WHERE project_id=? ORDER BY kind, key", (project_id,))
+
+
+class JobRepo:
+    def __init__(self, db: Database) -> None:
+        self._db = db
+
+    def enqueue(self, stage_run_id: str, sub_key: str | None = None) -> str:
+        job_id = new_id("job")
+        self._db.execute(
+            "INSERT INTO job(id, stage_run_id, sub_key, state, available_at, attempts) VALUES (?,?,?,?,?,?)",
+            (job_id, stage_run_id, sub_key, "queued", utc_now_iso(), 0),
+        )
+        return job_id
+
+    def lease(self, job_id: str) -> sqlite3.Row:
+        with self._db.transaction() as conn:
+            cursor = conn.execute(
+                "UPDATE job SET state='leased', attempts = attempts + 1 WHERE id=?",
+                (job_id,),
+            )
+            if cursor.rowcount == 0:
+                raise NotFoundError(f"job not found: {job_id}")
+            row = conn.execute("SELECT * FROM job WHERE id=?", (job_id,)).fetchone()
+            assert row is not None
+            return row
+
+    def mark_done(self, job_id: str) -> None:
+        cursor = self._db.execute("UPDATE job SET state='done' WHERE id=?", (job_id,))
+        if cursor.rowcount == 0:
+            raise NotFoundError(f"job not found: {job_id}")
+
+    def mark_failed(self, job_id: str, available_at: str | None = None) -> None:
+        if available_at is None:
+            cursor = self._db.execute("UPDATE job SET state='failed' WHERE id=?", (job_id,))
+        else:
+            cursor = self._db.execute(
+                "UPDATE job SET state='failed', available_at=? WHERE id=?",
+                (available_at, job_id),
+            )
+        if cursor.rowcount == 0:
+            raise NotFoundError(f"job not found: {job_id}")
+
+    def get(self, job_id: str) -> sqlite3.Row:
+        row = self._db.query_one("SELECT * FROM job WHERE id=?", (job_id,))
+        if row is None:
+            raise NotFoundError(f"job not found: {job_id}")
+        return row
+
+    def list_for_stage_run(self, stage_run_id: str) -> list[sqlite3.Row]:
+        return self._db.query("SELECT * FROM job WHERE stage_run_id=? ORDER BY rowid", (stage_run_id,))
+
+    def get_latest_by_sub_key(self, stage_run_id: str, sub_key: str) -> sqlite3.Row | None:
+        return self._db.query_one(
+            "SELECT * FROM job WHERE stage_run_id=? AND sub_key=? ORDER BY rowid DESC LIMIT 1",
+            (stage_run_id, sub_key),
+        )

@@ -63,6 +63,22 @@ def _agy_cli_factory(ctx: ProviderContext) -> Any:
 register_provider("llm", "agy_cli", _agy_cli_factory)
 
 
+def _edge_tts_factory(ctx: ProviderContext) -> Any:
+    from app.providers.edge_tts.provider import EdgeTTSProvider
+
+    return EdgeTTSProvider(
+        work_dir=ctx.work_dir,
+        default_voice=ctx.settings.providers.edge_tts.voice,
+        rate=ctx.settings.providers.edge_tts.rate,
+        volume=ctx.settings.providers.edge_tts.volume,
+        ffmpeg_binary=ctx.settings.ffmpeg.binary,
+        ffprobe_binary=ctx.settings.ffmpeg.probe_binary,
+    )
+
+
+register_provider("tts", "edge_tts", _edge_tts_factory)
+
+
 class ProviderRegistry:
     """Resolve capability providers from config (with per-stage overrides) and wrap them uniformly."""
 
