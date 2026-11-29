@@ -7,7 +7,7 @@ from pathlib import Path
 import pytest
 
 from app.core.config import Settings, load_settings
-from app.core.errors import ConfigError
+from app.core.errors import ConfigError, ProviderError
 from app.core.events import EventType
 from app.core.ffmpeg import resolve_ffmpeg
 from app.core.ids import new_id, new_trace_id
@@ -162,3 +162,68 @@ def test_probe_video_specs_parses_ffprobe_output(tmp_path: Path, monkeypatch) ->
     assert specs.size_bytes == 4800
     assert specs.video_codec == "h264"
     assert specs.audio_codec == "aac"
+
+
+def test_probe_video_specs_fallbacks_na_bitrate_zero_r_frame_rate_no_audio(tmp_path: Path, monkeypatch) -> None:
+    video_file = tmp_path / "fallback.mp4"
+    video_file.write_bytes(b"\x00" * 1234)
+
+    ffprobe_payload = {
+        "format": {
+            "duration": "N/A",
+            "bit_rate": "N/A",
+        },
+        "streams": [
+            {
+                "codec_type": "video",
+                "codec_name": "hevc",
+                "width": 720,
+                "height": 1280,
+                "r_frame_rate": "0/1",
+                "avg_frame_rate": "25/1",
+                "duration": "4.25",
+            }
+        ],
+    }
+
+    monkeypatch.setattr(
+        "app.core.media.run_media_tool",
+        lambda argv, timeout_s: subprocess.CompletedProcess(
+            args=argv, returncode=0, stdout=json.dumps(ffprobe_payload), stderr=""
+        ),
+    )
+    specs = probe_video_specs(video_file)
+    assert specs.width == 720
+    assert specs.height == 1280
+    assert specs.fps == 25.0
+    assert specs.duration_s == 4.25
+    assert specs.bitrate_kbps == 0.0
+    assert specs.size_bytes == 1234
+    assert specs.video_codec == "hevc"
+    assert specs.audio_codec is None
+
+
+@pytest.mark.parametrize(
+    "stdout",
+    [
+        "{not-json",
+        json.dumps({"format": {"duration": "0.0"}, "streams": [{"codec_type": "video", "width": 1080, "height": 1920, "r_frame_rate": "30/1"}]}),
+        json.dumps({"format": {"duration": "N/A"}, "streams": [{"codec_type": "video", "width": 1080, "height": 1920, "r_frame_rate": "30/1"}]}),
+        json.dumps({"format": {"duration": "3.0"}, "streams": [{"codec_type": "video", "width": 1080, "height": 1920, "r_frame_rate": "0/1", "avg_frame_rate": "0/0"}]}),
+        json.dumps({"format": {"duration": "3.0"}, "streams": [{"codec_type": "video", "r_frame_rate": "30/1"}]}),
+        json.dumps({"format": {"duration": "3.0"}, "streams": [{"codec_type": "audio", "codec_name": "aac"}]}),
+    ],
+)
+def test_probe_video_specs_invalid_payloads_raise_provider_error(
+    tmp_path: Path, monkeypatch, stdout: str
+) -> None:
+    video_file = tmp_path / "broken.mp4"
+    video_file.write_bytes(b"\x00" * 100)
+    monkeypatch.setattr(
+        "app.core.media.run_media_tool",
+        lambda argv, timeout_s: subprocess.CompletedProcess(
+            args=argv, returncode=0, stdout=stdout, stderr=""
+        ),
+    )
+    with pytest.raises(ProviderError):
+        probe_video_specs(video_file)
