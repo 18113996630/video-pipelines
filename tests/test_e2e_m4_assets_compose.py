@@ -515,3 +515,95 @@ def test_e2e_m4_real_ffmpeg_s0_to_s5(tmp_path: Path) -> None:
 
     frame = extract_frame(final_path, 0.5, tmp_path / "final_frame.png", ffmpeg_binary=ffmpeg_bin)
     assert frame.is_file() and frame.stat().st_size > 0
+
+
+def test_cli_s4_local_regen_failure_exits_nonzero(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    _setup_fake_media(monkeypatch)
+    runner = CliRunner()
+    data_dir = tmp_path / "data"
+    config_file = _write_cli_config(tmp_path, data_dir)
+
+    assert runner.invoke(app, ["--config", str(config_file), "init"]).exit_code == 0
+    db = Database(data_dir / "pipeline.db")
+    ProjectRepo(db).create("FlowNote", "asset:product:profile", "asset:brand:brand")
+
+    brief_file = tmp_path / "brief.json"
+    brief_file.write_text(
+        json.dumps({
+            "goal": "conversion",
+            "audience_ref": "aud_pro",
+            "primary_selling_point_refs": ["sp_quick_capture", "sp_ai_organize"],
+            "duration_target_s": 16.0,
+        }),
+        encoding="utf-8",
+    )
+    res_create = runner.invoke(
+        app,
+        ["--config", str(config_file), "run", "create", "--project", "FlowNote", "--brief", str(brief_file)],
+    )
+    assert res_create.exit_code == 0, res_create.output
+    run_id = _parse_run_id(res_create.output)
+
+    assert runner.invoke(
+        app, ["--config", str(config_file), "review", "select", run_id, "S1", "--option", "opt_1"]
+    ).exit_code == 0
+    assert runner.invoke(
+        app, ["--config", str(config_file), "review", "approve", run_id, "S2"]
+    ).exit_code == 0
+    assert runner.invoke(
+        app, ["--config", str(config_file), "review", "approve", run_id, "S3"]
+    ).exit_code == 0
+
+    res_s3 = runner.invoke(app, ["--config", str(config_file), "stage", "show", run_id, "S3"])
+    storyboard = Storyboard.model_validate_json(res_s3.output)
+    ai_shot = next(s for s in storyboard.shots if s.source_type == "ai_generated")
+
+    from app.providers.mock.tts import MockTTS
+    from app.providers.mock.video import MockVideoGen
+
+    def failing_video_gen(self: Any, *args: Any, **kwargs: Any) -> Any:
+        raise RuntimeError("video gen outage during regen")
+
+    def failing_tts(self: Any, *args: Any, **kwargs: Any) -> Any:
+        raise RuntimeError("tts outage during regen")
+
+    monkeypatch.setattr(MockVideoGen, "generate", failing_video_gen)
+    res_shot_fail = runner.invoke(
+        app,
+        [
+            "--config",
+            str(config_file),
+            "review",
+            "regenerate",
+            run_id,
+            "S4",
+            "--shot",
+            ai_shot.id,
+            "--feedback",
+            "retry",
+        ],
+    )
+    assert res_shot_fail.exit_code == 1
+    assert "video gen outage during regen" in res_shot_fail.output
+    assert "Traceback (most recent call last)" not in res_shot_fail.output
+
+    monkeypatch.setattr(MockTTS, "synthesize", failing_tts)
+    res_vo_fail = runner.invoke(
+        app,
+        [
+            "--config",
+            str(config_file),
+            "review",
+            "regenerate",
+            run_id,
+            "S4",
+            "--voiceover",
+            "--voice",
+            "zh-CN-YunxiNeural",
+        ],
+    )
+    assert res_vo_fail.exit_code == 1
+    assert "tts outage during regen" in res_vo_fail.output
+    assert "Traceback (most recent call last)" not in res_vo_fail.output

@@ -866,14 +866,27 @@ def review_regenerate(
         store, blobs, lineage, review, orchestrator = _services(settings, database)
 
         if stage_key == "S4" and shot is not None:
+            shot_id = shot.strip()
             asset_svc = _asset_bundle_service(settings, database, store, blobs)
-            asset_svc.regen_shot(run_id, shot.strip(), feedback_text=feedback or "")
-            typer.echo(f"regenerated shot {shot.strip()} for run {run_id} (stage S4)")
+            bundle = asset_svc.regen_shot(run_id, shot_id, feedback_text=feedback or "")
+            if shot_id in bundle.shot_errors:
+                typer.echo(
+                    f"镜头 {shot_id} 局部重生成失败: {bundle.shot_errors[shot_id]}",
+                    err=True,
+                )
+                raise typer.Exit(code=1)
+            typer.echo(f"regenerated shot {shot_id} for run {run_id} (stage S4)")
             return
 
         if stage_key == "S4" and voiceover:
             asset_svc = _asset_bundle_service(settings, database, store, blobs)
-            asset_svc.regen_voiceover(run_id, voice=voice, speed=speed)
+            bundle = asset_svc.regen_voiceover(run_id, voice=voice, speed=speed)
+            if bundle.voiceover_error:
+                typer.echo(
+                    f"配音局部重生成失败: {bundle.voiceover_error}",
+                    err=True,
+                )
+                raise typer.Exit(code=1)
             typer.echo(f"regenerated voiceover for run {run_id} (stage S4)")
             return
 
