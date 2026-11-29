@@ -7,6 +7,7 @@ from app.stages.s1_creative import s1_creative_runner
 from app.stages.s2_script import s2_script_runner
 from app.stages.s3_storyboard import s3_storyboard_runner
 from app.stages.s4_assets import s4_assets_runner
+from app.stages.s5_compose import s5_compose_runner
 
 
 def _make_placeholder_runner(stage_key: str, output_slots: list[str]) -> StageRunner:
@@ -95,8 +96,8 @@ BUILTIN_STAGES: tuple[StageDef, ...] = (
         gate_required=True,
         optional=False,
         input_keys=["S4"],
-        output_slots=["draft_video", "cover_image"],
-        runner=_make_placeholder_runner("S5", ["draft_video", "cover_image"]),
+        output_slots=["composed_video"],
+        runner=s5_compose_runner,
     ),
     StageDef(
         key="S6",
