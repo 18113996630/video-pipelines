@@ -59,7 +59,18 @@ def s2_script_runner(ctx: StageContext) -> StageResult:
             json_schema=Script.model_json_schema(),
             context=call_ctx,
         )
-        script = Script.model_validate(resp.parsed)
+        try:
+            if not isinstance(resp.parsed, dict):
+                raise ValueError("LLM failed to return a JSON object")
+            script = Script.model_validate(resp.parsed)
+        except Exception as exc:
+            if attempt_idx < max_attempts - 1:
+                schema_err = f"- [SCHEMA ERROR] 脚本数据结构校验失败: {exc}"
+                base_feedback = f"{ctx.feedback_text}\n" if ctx.feedback_text else ""
+                feedback_text = base_feedback + schema_err
+                continue
+            raise
+
         report = check_script_facts(script, brief, lib.product, lib.compliance)
 
         final_script_dict = script.model_dump(mode="json")
@@ -74,7 +85,8 @@ def s2_script_runner(ctx: StageContext) -> StageResult:
                 for iss in report.issues
                 if iss.severity == "error"
             ]
-            feedback_text = "\n".join(err_lines)
+            base_feedback = f"{ctx.feedback_text}\n" if ctx.feedback_text else ""
+            feedback_text = base_feedback + "\n".join(err_lines)
         else:
             break
 

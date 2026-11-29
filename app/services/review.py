@@ -450,6 +450,8 @@ class ReviewService:
     def select_creative_option(self, run_id: str, selected_option_ids: list[str]) -> list[str]:
         if not selected_option_ids or len(selected_option_ids) > 2:
             raise ValueError("selected_option_ids must contain 1 or 2 option IDs")
+        if len(set(selected_option_ids)) != len(selected_option_ids):
+            raise ValueError("Duplicate option IDs provided in selected_option_ids")
 
         with self._db.transaction():
             s1_sr = self._sr_repo.get_latest(run_id, "S1")

@@ -17,10 +17,18 @@ def validate_storyboard_business_rules(
     negative_prompt: str,
 ) -> Storyboard:
     media_by_id = {item.id: item for item in media_assets}
+    for item in media_assets:
+        if hasattr(item, "asset_id") and getattr(item, "asset_id"):
+            media_by_id[getattr(item, "asset_id")] = item
+
     for shot in storyboard.shots:
         if shot.asset_id:
             asset = media_by_id.get(shot.asset_id)
-            if asset is not None and asset.license_status == "unknown":
+            if asset is None:
+                raise ValueError(
+                    f"Shot {shot.id} references non-existent media asset '{shot.asset_id}'"
+                )
+            if asset.license_status == "unknown":
                 raise ValueError(
                     f"Shot {shot.id} references asset {shot.asset_id} with unknown license status"
                 )
@@ -32,10 +40,16 @@ def validate_storyboard_business_rules(
 
     script_seg_indices = {seg.idx for seg in script.segments}
     covered = {shot.subtitle_segment_idx for shot in storyboard.shots}
-    if not script_seg_indices.issubset(covered):
+    if covered != script_seg_indices:
         missing = sorted(script_seg_indices - covered)
+        extra = sorted(covered - script_seg_indices)
+        msg_parts = []
+        if missing:
+            msg_parts.append(f"missing segments: {missing}")
+        if extra:
+            msg_parts.append(f"invalid extra segments: {extra}")
         raise ValueError(
-            f"Script segments {missing} not covered by any shot in storyboard"
+            f"Storyboard segment coverage mismatch ({'; '.join(msg_parts)})"
         )
 
     prev_idx = -1
@@ -82,6 +96,8 @@ def s3_storyboard_runner(ctx: StageContext) -> StageResult:
         json_schema=Storyboard.model_json_schema(),
         context=call_ctx,
     )
+    if not isinstance(resp.parsed, dict):
+        raise ValueError("LLM failed to return a valid Storyboard JSON object")
     storyboard = Storyboard.model_validate(resp.parsed)
     validated = validate_storyboard_business_rules(
         storyboard,

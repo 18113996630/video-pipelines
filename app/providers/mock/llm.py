@@ -26,7 +26,11 @@ class MockLLM:
         self._inject_violations = inject_violations
 
     def complete(
-        self, prompt: str, json_schema: dict[str, Any] | None = None, params: dict[str, Any] | None = None
+        self,
+        prompt: str,
+        json_schema: dict[str, Any] | None = None,
+        params: dict[str, Any] | None = None,
+        context: Any = None,
     ) -> LLMResponse:
         seed = hashlib.sha256(
             canonical_json_bytes({"prompt": prompt, "schema": json_schema, "params": params})

@@ -153,3 +153,100 @@ def test_timeline_one_to_n_mapping_and_order() -> None:
     # Business rules validation should pass
     validated = validate_storyboard_business_rules(valid_sb, script, media, "禁止出现任何 APP 界面")
     assert len(validated.shots) == 3
+
+
+def test_non_existent_asset_rejected() -> None:
+    media = [
+        MediaAsset(
+            id="rec_01",
+            kind="recording",
+            file_ref="recordings/demo.mp4",
+            license_status="owned",
+        )
+    ]
+    storyboard = Storyboard(
+        shots=[
+            Shot(
+                id="shot_01",
+                order=0,
+                description="不存在的素材",
+                shot_type="demo",
+                source_type="real_recording",
+                ui_visible=True,
+                asset_id="rec_ghost",
+                source_span={"start_s": 0.0, "end_s": 2.0, "speed": 1.0},
+                duration_s=2.0,
+                subtitle_segment_idx=0,
+            ),
+            Shot(
+                id="shot_02",
+                order=1,
+                description="合法素材",
+                shot_type="demo",
+                source_type="real_recording",
+                ui_visible=True,
+                asset_id="rec_01",
+                source_span={"start_s": 2.0, "end_s": 5.0, "speed": 1.0},
+                duration_s=3.0,
+                subtitle_segment_idx=1,
+            ),
+        ]
+    )
+    script = make_script()
+    with pytest.raises(ValueError, match="references non-existent media asset"):
+        validate_storyboard_business_rules(storyboard, script, media, "禁止出现任何 APP 界面")
+
+
+def test_segment_coverage_mismatch_rejected() -> None:
+    media = [
+        MediaAsset(
+            id="rec_01",
+            kind="recording",
+            file_ref="recordings/demo.mp4",
+            license_status="owned",
+        )
+    ]
+    # Extra segment 2 not in script (script only has 0, 1)
+    extra_sb = Storyboard(
+        shots=[
+            Shot(
+                id="shot_01",
+                order=0,
+                description="段落0",
+                shot_type="demo",
+                source_type="real_recording",
+                ui_visible=True,
+                asset_id="rec_01",
+                source_span={"start_s": 0.0, "end_s": 2.0, "speed": 1.0},
+                duration_s=2.0,
+                subtitle_segment_idx=0,
+            ),
+            Shot(
+                id="shot_02",
+                order=1,
+                description="段落1",
+                shot_type="demo",
+                source_type="real_recording",
+                ui_visible=True,
+                asset_id="rec_01",
+                source_span={"start_s": 2.0, "end_s": 5.0, "speed": 1.0},
+                duration_s=3.0,
+                subtitle_segment_idx=1,
+            ),
+            Shot(
+                id="shot_03",
+                order=2,
+                description="越界段落2",
+                shot_type="demo",
+                source_type="real_recording",
+                ui_visible=True,
+                asset_id="rec_01",
+                source_span={"start_s": 5.0, "end_s": 7.0, "speed": 1.0},
+                duration_s=2.0,
+                subtitle_segment_idx=2,
+            ),
+        ]
+    )
+    script = make_script()
+    with pytest.raises(ValueError, match="coverage mismatch"):
+        validate_storyboard_business_rules(extra_sb, script, media, "禁止出现任何 APP 界面")

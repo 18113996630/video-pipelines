@@ -872,7 +872,7 @@ def review_select(
                     advanced = orchestrator.advance_run(rid)
                     if advanced:
                         typer.echo(f"run {rid} auto advanced stages: {', '.join(advanced)}")
-    except PipelineError as exc:
+    except (PipelineError, ValueError) as exc:
         typer.echo(f"选择创意方向失败: {exc}", err=True)
         raise typer.Exit(code=1)
     finally:

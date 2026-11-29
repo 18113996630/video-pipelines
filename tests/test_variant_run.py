@@ -194,3 +194,18 @@ schemas_dir = "{REPO_ROOT / 'schemas'}"
     )
     assert res_select.exit_code == 0
     assert "selected option opt_1" in res_select.output
+
+
+def test_select_duplicate_options_rejected(
+    variant_test_env: tuple[PipelineOrchestrator, ReviewService, Database, str, ArtifactStore]
+) -> None:
+    orch, review, db, prj_id, store = variant_test_env
+    user_brief = {
+        "goal": "conversion",
+        "audience_ref": "aud_pro",
+        "primary_selling_point_refs": ["sp_quick_capture"],
+        "duration_target_s": 30.0,
+    }
+    run_id = orch.create_run(prj_id, brief=user_brief, auto_advance=True)
+    with pytest.raises(ValueError, match="Duplicate option IDs"):
+        review.select_creative_option(run_id, ["opt_1", "opt_1"])

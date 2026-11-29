@@ -56,7 +56,9 @@ def s0_brief_runner(ctx: StageContext) -> StageResult:
             json_schema=Brief.model_json_schema(),
             context=call_ctx,
         )
-        completed = resp.parsed
+        if not isinstance(resp.parsed, dict):
+            raise ValueError("LLM failed to return a valid Brief JSON object")
+        completed = Brief.model_validate(resp.parsed).model_dump(mode="json")
     else:
         completed = Brief.model_validate(raw_brief).model_dump(mode="json")
 

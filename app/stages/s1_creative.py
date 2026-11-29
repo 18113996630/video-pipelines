@@ -36,5 +36,8 @@ def s1_creative_runner(ctx: StageContext) -> StageResult:
         json_schema=CreativeDirections.model_json_schema(),
         context=call_ctx,
     )
+    if not isinstance(resp.parsed, dict):
+        raise ValueError("LLM failed to return valid CreativeDirections JSON")
+    validated = CreativeDirections.model_validate(resp.parsed)
 
-    return StageResult(output_payloads={"creative_angles": resp.parsed})
+    return StageResult(output_payloads={"creative_angles": validated.model_dump(mode="json")})

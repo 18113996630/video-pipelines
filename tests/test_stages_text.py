@@ -159,6 +159,54 @@ def test_s2_script_runner_and_retry_loop(
     assert script.total_duration_s > 0
 
 
+def test_s2_script_runner_with_violation_injection_self_corrects(
+    stage_test_env: tuple[PipelineOrchestrator, Database, str, Settings, ArtifactStore]
+) -> None:
+    orch, db, prj_id, settings, store = stage_test_env
+    user_brief = {
+        "goal": "conversion",
+        "audience_ref": "aud_pro",
+        "primary_selling_point_refs": ["sp_quick_capture"],
+        "duration_target_s": 30.0,
+    }
+    run_id = orch.create_run(prj_id, brief=user_brief, auto_advance=True)
+    s1_sr = db.query_one("SELECT id FROM stage_run WHERE run_id = ? AND stage_key = 'S1'", (run_id,))
+    assert s1_sr is not None
+
+    # Disable auto_advance so approving S1 does not immediately run S2 with default LLM
+    db.execute("UPDATE run SET auto_advance = 0 WHERE id = ?", (run_id,))
+    orch.approve(s1_sr["id"])
+
+    s2_sr_id = orch._sr_repo.create(run_id=run_id, stage_key="S2", attempt=1)
+
+    pm = PromptManager(settings.paths.prompts_dir)
+    violation_llm = MockLLM(pm, inject_violations=True)
+
+    ctx = StageContext(
+        run_id=run_id,
+        stage_run_id=s2_sr_id,
+        stage_key="S2",
+        attempt=1,
+        settings=settings,
+        db=db,
+        artifact_store=store,
+        blobs=orch._blobs,
+        feedback_text=None,
+    )
+    ctx.get_provider = lambda capability: violation_llm if capability == "llm" else ctx.get_provider(capability)
+
+    result = s2_script_runner(ctx)
+    assert "script" in result.output_payloads
+    assert "fact_check_report" in result.output_payloads
+
+    report = FactCheckReport.model_validate(result.output_payloads["fact_check_report"])
+    assert report.passed is True
+    script = Script.model_validate(result.output_payloads["script"])
+    assert script.segments
+    for seg in script.segments:
+        assert not any("全网最快" in line for line in seg.lines)
+
+
 def test_s3_storyboard_runner_generates_valid_storyboard(
     stage_test_env: tuple[PipelineOrchestrator, Database, str, Settings, ArtifactStore]
 ) -> None:
