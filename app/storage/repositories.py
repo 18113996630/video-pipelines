@@ -549,3 +549,26 @@ class JobRepo:
             row = conn.execute("SELECT * FROM job WHERE id=?", (job_id,)).fetchone()
             assert row is not None
             return row
+
+    def requeue_orphaned_pipeline_jobs_for_run(self, run_id: str, now: str | None = None) -> int:
+        """Reset leased pipeline jobs for a run to queued when no active running lease remains."""
+        now_dt = _parse_iso(now) if now is not None else datetime.now(timezone.utc)
+        now_iso = now_dt.isoformat()
+        with self._db.transaction() as conn:
+            running_rows = conn.execute(
+                "SELECT id, lease_expires_at FROM stage_run WHERE run_id = ? AND status = 'running'",
+                (run_id,),
+            ).fetchall()
+            for sr_row in running_rows:
+                expires_at = sr_row["lease_expires_at"]
+                if expires_at is None or _parse_iso(expires_at) > now_dt:
+                    return 0
+            cursor = conn.execute(
+                """UPDATE job
+                   SET state = 'queued', available_at = ?
+                   WHERE state = 'leased'
+                     AND (sub_key = '__advance__' OR sub_key LIKE '__rerun__:%')
+                     AND stage_run_id IN (SELECT id FROM stage_run WHERE run_id = ?)""",
+                (now_iso, run_id),
+            )
+            return int(cursor.rowcount)

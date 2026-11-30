@@ -61,6 +61,7 @@ class SQLiteWorker:
         now_dt = datetime.now(timezone.utc)
         expired_rows = self._sr_repo.list_expired_running(now=now_dt.isoformat())
         recovered = 0
+        recovered_run_ids: set[str] = set()
         for row in expired_rows:
             with self._db.transaction():
                 current = self._sr_repo.get(row["id"])
@@ -85,6 +86,9 @@ class SQLiteWorker:
                     },
                 )
                 recovered += 1
+                recovered_run_ids.add(current["run_id"])
+        for run_id in sorted(recovered_run_ids):
+            self._job_repo.requeue_orphaned_pipeline_jobs_for_run(run_id)
         return recovered
 
     def run_once(self) -> bool:

@@ -397,3 +397,61 @@ def test_sqlite_worker_rerun_job_and_active_lease_during_execution(
     assert s1_attempt2["attempt"] == 2
     assert s1_attempt2["status"] == StageStatus.AWAITING_REVIEW.value
     assert sr_repo.get_latest(run_id, "S2")["status"] == StageStatus.STALE.value
+
+
+def test_recover_expired_leases_requeues_orphaned_pipeline_job_and_advances(
+    settings: Settings,
+    db: Database,
+    store: ArtifactStore,
+    blobs: BlobStore,
+    project_id: str,
+    orchestrator: PipelineOrchestrator,
+) -> None:
+    run_id = orchestrator.create_run(project_id, {"product_name": "FlowNote"}, auto_advance=False)
+    orchestrator.run_stage(run_id, "S0")
+
+    sr_repo = StageRunRepo(db)
+    job_repo = JobRepo(db)
+    s0_sr = sr_repo.get_latest(run_id, "S0")
+    assert s0_sr is not None
+
+    # Simulate a crashed worker that claimed the __advance__ job (attached to S0) and expired on S1
+    stranded_job_id = QueueExecutor(db).submit_advance(run_id)
+    job_repo.lease(stranded_job_id)
+    shot_job_id = job_repo.enqueue(s0_sr["id"], sub_key="shot:shot_01")
+    job_repo.lease(shot_job_id)
+
+    expired_sr_id = sr_repo.create(run_id, "S1")
+    sr_repo.update_status(expired_sr_id, StageStatus.RUNNING.value)
+    expired_ts = (datetime.now(timezone.utc) - timedelta(seconds=60)).isoformat()
+    db.execute(
+        "UPDATE stage_run SET lease_owner = ?, lease_expires_at = ? WHERE id = ?",
+        ("dead-worker", expired_ts, expired_sr_id),
+    )
+
+    # Another run with an active non-expired lease and a leased job must stay untouched
+    other_run_id = orchestrator.create_run(project_id, {"product_name": "ActiveRun"}, auto_advance=False)
+    other_job_id = QueueExecutor(db).submit_advance(other_run_id)
+    job_repo.lease(other_job_id)
+    active_sr_id = sr_repo.get_latest(other_run_id, "S0")["id"]
+    sr_repo.update_status(active_sr_id, StageStatus.RUNNING.value)
+    assert sr_repo.acquire_lease(active_sr_id, owner="live-worker", ttl_s=300) is True
+
+    worker = SQLiteWorker(settings=settings, db=db, artifact_store=store, blobs=blobs, worker_id="recovery-w")
+    recovered = worker.recover_expired_leases()
+    assert recovered == 1
+
+    # Orphaned pipeline job is requeued and ready for immediate claim; non-pipeline/other jobs untouched
+    requeued_job = job_repo.get(stranded_job_id)
+    assert requeued_job["state"] == "queued"
+    assert job_repo.get(shot_job_id)["state"] == "leased"
+    assert job_repo.get(other_job_id)["state"] == "leased"
+
+    # Worker advances the recovered run without manual re-submit
+    assert worker.run_once() is True
+    latest_s1 = sr_repo.get_latest(run_id, "S1")
+    assert latest_s1 is not None
+    assert latest_s1["status"] == StageStatus.AWAITING_REVIEW.value
+    done_job = job_repo.get(stranded_job_id)
+    assert done_job["state"] == "done"
+    assert done_job["attempts"] == 2

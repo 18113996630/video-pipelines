@@ -257,8 +257,10 @@ def test_edit_from_awaiting_review(
     assert art_row["active_version"] == 2
     assert store.read_json(art1, 2) == {"angles": ["manually fixed angle"]}
 
-    # S2 downstream should be marked stale
+    # S2 downstream should be marked stale (both stage_run and artifact)
     assert sr_repo.get(sr2)["status"] == StageStatus.STALE.value
+    assert art_row["is_stale"] == 0
+    assert store.get_artifact(art2)["is_stale"] == 1
 
     # Review record
     reviews = review_repo.list_for_stage_run(sr1)
@@ -650,6 +652,58 @@ def test_rollback_version_from_approved_reopens_and_cascades_stale(
     assert res_rb.new_version == 1
     assert sr_repo.get(s1_sr)["status"] == StageStatus.AWAITING_REVIEW.value
     assert sr_repo.get(s2_sr)["status"] == StageStatus.STALE.value
+    assert store.get_artifact(s1_art)["is_stale"] == 0
+    assert store.get_artifact(s2_art)["is_stale"] == 1
+
+
+def test_edit_payload_and_rollback_version_mark_downstream_artifacts_stale(
+    db: Database, run_id: str, store: ArtifactStore, review_svc: ReviewService
+) -> None:
+    sr_repo = StageRunRepo(db)
+
+    s1_art = store.create_artifact(run_id, "S1", "creative_angles", "creative_angles")
+    ref_s1_v1 = store.add_json_version(s1_art, {"options": [{"id": "opt_1"}]}, "agent", "S1")
+    s1_sr = sr_repo.create(run_id, "S1", attempt=1, output_artifact_ids=[s1_art])
+    sr_repo.update_status(s1_sr, StageStatus.APPROVED.value, finished=True)
+
+    s2_art = store.create_artifact(run_id, "S2", "script", "script")
+    ref_s2_v1 = store.add_json_version(
+        s2_art, {"script": "v1"}, "agent", "S2", parents=[ParentRef("artifact", s1_art, ref_s1_v1.version)]
+    )
+    s2_sr = sr_repo.create(run_id, "S2", attempt=1, output_artifact_ids=[s2_art])
+    sr_repo.update_status(s2_sr, StageStatus.APPROVED.value, finished=True)
+
+    s3_art = store.create_artifact(run_id, "S3", "storyboard", "storyboard")
+    store.add_json_version(
+        s3_art, {"shots": ["s1"]}, "agent", "S3", parents=[ParentRef("artifact", s2_art, ref_s2_v1.version)]
+    )
+    s3_sr = sr_repo.create(run_id, "S3", attempt=1, output_artifact_ids=[s3_art])
+    sr_repo.update_status(s3_sr, StageStatus.AWAITING_REVIEW.value)
+
+    # edit_payload on S1 v1 -> v2 must mark S2 & S3 artifacts stale while keeping S1 clean
+    res_edit = review_svc.edit_payload(s1_sr, "creative_angles", {"options": [{"id": "opt_2"}]}, note="edit v2")
+    assert res_edit.new_version == 2
+    assert store.get_artifact(s1_art)["is_stale"] == 0
+    assert store.get_artifact(s2_art)["is_stale"] == 1
+    assert store.get_artifact(s3_art)["is_stale"] == 1
+    assert sr_repo.get(s2_sr)["status"] == StageStatus.STALE.value
+    assert sr_repo.get(s3_sr)["status"] == StageStatus.STALE.value
+
+    # Re-create downstream dependency on S1 v2, then rollback_version to v1
+    review_svc.approve(s1_sr, note="approve v2")
+    ref_s2_v2 = store.add_json_version(
+        s2_art, {"script": "v2"}, "agent", "S2", parents=[ParentRef("artifact", s1_art, 2)]
+    )
+    s2_sr_2 = sr_repo.create(run_id, "S2", attempt=2, output_artifact_ids=[s2_art])
+    sr_repo.update_status(s2_sr_2, StageStatus.AWAITING_REVIEW.value)
+    assert store.get_artifact(s2_art)["is_stale"] == 0
+    assert ref_s2_v2.version == 2
+
+    res_rb = review_svc.rollback_version(s1_sr, "creative_angles", 1, note="rollback to v1")
+    assert res_rb.new_version == 1
+    assert store.get_artifact(s1_art)["is_stale"] == 0
+    assert store.get_artifact(s2_art)["is_stale"] == 1
+    assert sr_repo.get(s2_sr_2)["status"] == StageStatus.STALE.value
 
 
 def test_confirm_reuse_rejects_unready_upstream(

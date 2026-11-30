@@ -127,7 +127,7 @@ S1 创意方向生成 / S2 分镜脚本编写 / S3 分镜设计，接真实 LLM 
   - `LineageService.cascade_stale_for_asset` 支持素材版本更新后向引用该素材的下游活跃产物与阶段传播 stale。
 - **异步队列调度与 CLI 扩展**（`app/orchestrator/`、`app/cli/main.py`）：
   - 实现 `Executor` 协议（`SyncExecutor` / `QueueExecutor`）与 `SQLiteWorker`（lease 租约恢复、指数退避重投）。
-  - CLI 新增 `vp export`、`vp metrics ingest` / `import-csv` / `list`、`vp dashboard`、`vp worker`、`vp serve` 与 `vp review approve --force`。
+  - CLI 新增 `vp export`、`vp metrics import` / `add`、`vp dashboard`、`vp worker`、`vp serve` 与 `vp review approve --force`。
 - **FastAPI + Jinja2 + HTMX 全离线 Web UI**（`app/api/`）：
   - 全部静态资源本地化（`htmx.min.js` + `style.css`，零外链 CDN）；安全媒体路由 `/media/{scope}/{relpath}` 支持路径遍历防护、`nosniff` 与 HTTP `Range 206`。
   - 完整路由：`/runs`、`/runs/{id}`（HTMX 5s 局部刷新）、`/runs/{id}/stages/{key}`（Prompt 预览、Diff 对比、S0~S4 专用表单/选片/上传/局部重生成）、`/runs/{id}/qc`（时间点跳转播放器 + 证据帧）、`/runs/{id}/export`、`/metrics`（手工表单 + CSV 校验错误回显）、`/dashboard`（四问卡片与全表聚合）、`/assets`（素材浏览、预览、上传更新与下游 stale 传播）。

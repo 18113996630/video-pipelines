@@ -439,11 +439,6 @@ class ReviewService:
     ) -> ReviewResult:
         run_id = sr["run_id"]
         stage_run_id = sr["id"]
-        self._lineage.cascade_stale(
-            run_id,
-            source_stage_key=sr["stage_key"],
-            actor=self._actor,
-        )
         self._sr_repo.update_status(
             stage_run_id,
             StageStatus.AWAITING_REVIEW.value,
@@ -509,7 +504,7 @@ class ReviewService:
                     "edit",
                 )
 
-                primary_meta: tuple[str, str, int, int] | None = None
+                slot_entries: list[tuple[str, str, int, list[ParentRef], dict[str, Any]]] = []
                 for slot, payload in payloads_by_slot.items():
                     row = self._get_artifact_by_slot(run_id, stage_key, slot)
                     artifact_id = row["id"]
@@ -527,7 +522,17 @@ class ReviewService:
                         )
                         for p in parent_rows
                     ]
+                    slot_entries.append((slot, artifact_id, old_version, direct_parents, payload))
 
+                # Trace and mark downstream stale BEFORE mutating artifact.active_version.
+                self._lineage.cascade_stale(
+                    run_id,
+                    source_stage_key=stage_key,
+                    actor=self._actor,
+                )
+
+                primary_meta: tuple[str, str, int, int] | None = None
+                for slot, artifact_id, old_version, direct_parents, payload in slot_entries:
                     version_ref = self._store.add_json_version(
                         artifact_id=artifact_id,
                         payload=payload,
@@ -618,6 +623,12 @@ class ReviewService:
                     trigger,
                 )
 
+                # Trace and mark downstream stale BEFORE mutating artifact.active_version.
+                self._lineage.cascade_stale(
+                    run_id,
+                    source_stage_key=stage_key,
+                    actor=self._actor,
+                )
                 self._store.set_active_version(artifact_id, target_version)
                 self._store.mark_stale(artifact_id, False)
                 return self._finalize_stage_edit(
