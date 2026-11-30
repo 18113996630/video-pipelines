@@ -33,6 +33,8 @@ class PipelineOrchestrator:
         review: ReviewService,
         lineage: LineageService,
         actor: str = "orchestrator",
+        lease_owner: str | None = None,
+        lease_ttl_s: int | None = None,
     ) -> None:
         self._settings = settings
         self._db = db
@@ -41,6 +43,8 @@ class PipelineOrchestrator:
         self._review = review
         self._lineage = lineage
         self._actor = actor
+        self._lease_owner = lease_owner
+        self._lease_ttl_s = lease_ttl_s
         self._project_repo = ProjectRepo(db)
         self._run_repo = RunRepo(db)
         self._sr_repo = StageRunRepo(db)
@@ -201,6 +205,14 @@ class PipelineOrchestrator:
         )
 
         with self._db.transaction():
+            if self._lease_owner is not None:
+                ttl_s = (
+                    self._lease_ttl_s
+                    if self._lease_ttl_s is not None
+                    else self._settings.qc.lease_ttl_s
+                )
+                if not self._sr_repo.acquire_lease(stage_run_id, owner=self._lease_owner, ttl_s=ttl_s):
+                    raise RuntimeError(f"stage_run {stage_run_id} is already leased by another worker")
             self._sr_repo.update_status(stage_run_id, StageStatus.RUNNING.value)
             self._event_recorder.record(
                 EventType.STAGE_STATUS_CHANGED,
@@ -226,10 +238,9 @@ class PipelineOrchestrator:
             feedback_text=latest["feedback_text"],
         )
 
-        if stage_def.runner is None:
-            raise RuntimeError(f"No runner registered for stage '{stage_key}'")
-
         try:
+            if stage_def.runner is None:
+                raise RuntimeError(f"No runner registered for stage '{stage_key}'")
             res = stage_def.runner(ctx)
 
             parent_refs: list[ParentRef] = []
@@ -352,6 +363,8 @@ class PipelineOrchestrator:
                     error=str(exc),
                     finished=True,
                 )
+                if self._lease_owner is not None:
+                    self._sr_repo.release_lease(stage_run_id, owner=self._lease_owner)
                 self._event_recorder.record(
                     EventType.STAGE_STATUS_CHANGED,
                     run_id=run_id,
@@ -365,16 +378,34 @@ class PipelineOrchestrator:
                     },
                 )
             raise
+        finally:
+            if self._lease_owner is not None:
+                self._sr_repo.release_lease(stage_run_id, owner=self._lease_owner)
 
         return stage_run_id
 
-    def advance_run(self, run_id: str) -> list[str]:
+    def advance_run(
+        self,
+        run_id: str,
+        *,
+        raise_on_error: bool = False,
+        retry_failed: bool = False,
+        ignore_auto_advance: bool = False,
+    ) -> list[str]:
         run = self._run_repo.get(run_id)
-        if not bool(run["auto_advance"]):
+        if not ignore_auto_advance and not bool(run["auto_advance"]):
             return []
 
         executed: list[str] = []
         pipeline_stages = StageRegistry.list_pipeline()
+
+        runnable_statuses = [
+            StageStatus.PENDING.value,
+            StageStatus.STALE.value,
+            StageStatus.REJECTED.value,
+        ]
+        if retry_failed:
+            runnable_statuses.append(StageStatus.FAILED.value)
 
         for stage in pipeline_stages:
             latest = self._sr_repo.get_latest(run_id, stage.key)
@@ -396,17 +427,15 @@ class PipelineOrchestrator:
             if status == StageStatus.SKIPPED.value and stage.optional:
                 continue
 
-            if status in (
-                StageStatus.PENDING.value,
-                StageStatus.STALE.value,
-                StageStatus.REJECTED.value,
-            ):
+            if status in runnable_statuses:
                 if not self._is_upstream_ready(run_id, stage):
                     break
                 try:
                     self.run_stage(run_id, stage.key)
                     executed.append(stage.key)
                 except Exception:
+                    if raise_on_error:
+                        raise
                     break
 
                 latest_after = self._sr_repo.get_latest(run_id, stage.key)
@@ -446,7 +475,16 @@ class PipelineOrchestrator:
 
         return executed
 
-    def rerun_from(self, run_id: str, from_stage_key: str, actor: str) -> list[str]:
+    def rerun_from(
+        self,
+        run_id: str,
+        from_stage_key: str,
+        actor: str,
+        *,
+        raise_on_error: bool = False,
+        retry_failed: bool = False,
+        ignore_auto_advance: bool = False,
+    ) -> list[str]:
         StageRegistry.get(from_stage_key)
         self._lineage.cascade_stale(run_id, source_stage_key=from_stage_key, actor=actor)
 
@@ -456,8 +494,13 @@ class PipelineOrchestrator:
                 self._run_repo.update_status(run_id, RunStatus.ACTIVE.value)
             self._sr_repo.create_next_attempt(run_id, from_stage_key, trace_id=new_trace_id())
 
-        if bool(run["auto_advance"]):
-            return self.advance_run(run_id)
+        if ignore_auto_advance or bool(run["auto_advance"]):
+            return self.advance_run(
+                run_id,
+                raise_on_error=raise_on_error,
+                retry_failed=retry_failed,
+                ignore_auto_advance=ignore_auto_advance,
+            )
         return []
 
     def approve(self, stage_run_id: str, note: str = "", force: bool = False) -> ReviewResult:

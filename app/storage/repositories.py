@@ -2,6 +2,7 @@ from __future__ import annotations
 
 import json
 import sqlite3
+from datetime import datetime, timedelta, timezone
 from typing import Any
 
 from app.core.errors import NotFoundError
@@ -9,6 +10,13 @@ from app.core.ids import new_id, new_trace_id
 from app.core.redaction import redact_obj
 from app.core.util import canonical_json_bytes, utc_now_iso
 from app.storage.db import Database
+
+
+def _parse_iso(ts: str) -> datetime:
+    dt = datetime.fromisoformat(ts)
+    if dt.tzinfo is None:
+        dt = dt.replace(tzinfo=timezone.utc)
+    return dt
 
 
 class ProjectRepo:
@@ -177,6 +185,55 @@ class StageRunRepo:
             feedback_text=feedback_text,
         )
         return stage_run_id, attempt
+
+    def acquire_lease(self, stage_run_id: str, owner: str, ttl_s: int) -> bool:
+        """Acquire or renew an exclusive lease on a stage_run for ``owner``."""
+        now_dt = datetime.now(timezone.utc)
+        expires_at = (now_dt + timedelta(seconds=ttl_s)).isoformat()
+        with self._db.transaction() as conn:
+            row = conn.execute(
+                "SELECT id, lease_owner, lease_expires_at FROM stage_run WHERE id=?",
+                (stage_run_id,),
+            ).fetchone()
+            if row is None:
+                raise NotFoundError(f"stage_run not found: {stage_run_id}")
+            current_owner = row["lease_owner"]
+            current_expires = row["lease_expires_at"]
+            if (
+                current_owner is not None
+                and current_owner != owner
+                and current_expires is not None
+                and _parse_iso(current_expires) > now_dt
+            ):
+                return False
+            conn.execute(
+                "UPDATE stage_run SET lease_owner=?, lease_expires_at=? WHERE id=?",
+                (owner, expires_at, stage_run_id),
+            )
+            return True
+
+    def release_lease(self, stage_run_id: str, owner: str | None = None) -> None:
+        """Release the lease on a stage_run, optionally checking ``owner``."""
+        with self._db.transaction() as conn:
+            row = conn.execute(
+                "SELECT id, lease_owner FROM stage_run WHERE id=?",
+                (stage_run_id,),
+            ).fetchone()
+            if row is None:
+                raise NotFoundError(f"stage_run not found: {stage_run_id}")
+            if owner is None or row["lease_owner"] == owner:
+                conn.execute(
+                    "UPDATE stage_run SET lease_owner=NULL, lease_expires_at=NULL WHERE id=?",
+                    (stage_run_id,),
+                )
+
+    def list_expired_running(self, now: str | None = None) -> list[sqlite3.Row]:
+        """List all stage_runs in 'running' state whose lease_expires_at <= now."""
+        now_dt = _parse_iso(now) if now is not None else datetime.now(timezone.utc)
+        rows = self._db.query(
+            "SELECT * FROM stage_run WHERE status = 'running' AND lease_expires_at IS NOT NULL ORDER BY rowid"
+        )
+        return [row for row in rows if _parse_iso(row["lease_expires_at"]) <= now_dt]
 
 
 class ReviewRepo:
@@ -443,3 +500,52 @@ class JobRepo:
             "SELECT * FROM job WHERE stage_run_id=? AND sub_key=? ORDER BY rowid DESC LIMIT 1",
             (stage_run_id, sub_key),
         )
+
+    def claim_next_pipeline_job(self, now: str | None = None) -> sqlite3.Row | None:
+        """Atomically claim the next ready pipeline job (__advance__ or __rerun__:*)."""
+        now_dt = _parse_iso(now) if now is not None else datetime.now(timezone.utc)
+        with self._db.transaction() as conn:
+            candidates = conn.execute(
+                """SELECT * FROM job
+                   WHERE state = 'queued'
+                     AND (sub_key = '__advance__' OR sub_key LIKE '__rerun__:%')
+                   ORDER BY available_at ASC, rowid ASC"""
+            ).fetchall()
+            target_id: str | None = None
+            for row in candidates:
+                if _parse_iso(row["available_at"]) <= now_dt:
+                    target_id = row["id"]
+                    break
+            if target_id is None:
+                return None
+            conn.execute(
+                "UPDATE job SET state='leased', attempts = attempts + 1 WHERE id=?",
+                (target_id,),
+            )
+            claimed = conn.execute("SELECT * FROM job WHERE id=?", (target_id,)).fetchone()
+            assert claimed is not None
+            return claimed
+
+    def requeue_with_backoff(
+        self,
+        job_id: str,
+        delay_s: float = 0.0,
+        *,
+        available_at: str | None = None,
+    ) -> sqlite3.Row:
+        """Return a leased/failed job to 'queued' with a delayed available_at timestamp."""
+        next_available = (
+            available_at
+            if available_at is not None
+            else (datetime.now(timezone.utc) + timedelta(seconds=delay_s)).isoformat()
+        )
+        with self._db.transaction() as conn:
+            cursor = conn.execute(
+                "UPDATE job SET state='queued', available_at=? WHERE id=?",
+                (next_available, job_id),
+            )
+            if cursor.rowcount == 0:
+                raise NotFoundError(f"job not found: {job_id}")
+            row = conn.execute("SELECT * FROM job WHERE id=?", (job_id,)).fetchone()
+            assert row is not None
+            return row
