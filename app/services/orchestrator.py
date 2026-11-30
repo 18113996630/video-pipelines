@@ -460,8 +460,8 @@ class PipelineOrchestrator:
             return self.advance_run(run_id)
         return []
 
-    def approve(self, stage_run_id: str, note: str = "") -> ReviewResult:
-        res = self._review.approve(stage_run_id, note=note)
+    def approve(self, stage_run_id: str, note: str = "", force: bool = False) -> ReviewResult:
+        res = self._review.approve(stage_run_id, note=note, force=force)
         sr = self._sr_repo.get(stage_run_id)
         run = self._run_repo.get(sr["run_id"])
         if bool(run["auto_advance"]):

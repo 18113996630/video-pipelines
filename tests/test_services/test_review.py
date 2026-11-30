@@ -6,14 +6,18 @@ from unittest.mock import patch
 
 import pytest
 
+from app.core.config import Settings
 from app.core.errors import IllegalTransitionError, NotFoundError
 from app.core.events import EventType
 from app.core.state_machine import RejectReasonCode, StageStatus
 from app.services.lineage import LineageService
+from app.services.orchestrator import PipelineOrchestrator
 from app.services.review import ReviewResult, ReviewService
+from app.stages.models import QCCheckResult, QCReport
 from app.storage.artifact_store import ArtifactStore, ParentRef
+from app.storage.blob_store import BlobStore
 from app.storage.db import Database
-from app.storage.repositories import EventRepo, ReviewRepo, StageRunRepo
+from app.storage.repositories import EventRepo, ReviewRepo, RunRepo, StageRunRepo
 
 
 @pytest.fixture()
@@ -535,3 +539,173 @@ def test_regenerate_rollback_on_failure(
     assert sr_repo.get_latest(run_id, "S1")["attempt"] == 1
     # No review record
     assert len(review_repo.list_for_stage_run(sr1)) == 0
+
+
+def test_approve_s6_fail_requires_force(
+    db: Database, run_id: str, store: ArtifactStore, review_svc: ReviewService
+) -> None:
+    sr_repo = StageRunRepo(db)
+    art_id = store.create_artifact(run_id, "S6", "qc_report", "qc_report")
+    report = QCReport(
+        video_path="/tmp/final.mp4",
+        video_blob_sha="a" * 64,
+        checks=[QCCheckResult(check_id="specs", category="specs", status="fail", message="bad resolution")],
+    )
+    store.add_json_version(art_id, report.model_dump(mode="json"), "agent", "S6")
+    sr_id = sr_repo.create(run_id, "S6", attempt=1, output_artifact_ids=[art_id])
+    sr_repo.update_status(sr_id, StageStatus.AWAITING_REVIEW.value)
+
+    with pytest.raises(IllegalTransitionError, match="force"):
+        review_svc.approve(sr_id, note="try without force")
+
+    res = review_svc.approve(sr_id, note="override allowed", force=True)
+    assert res.new_status == StageStatus.APPROVED
+    ev = db.query_one(
+        "SELECT * FROM event WHERE stage_run_id=? AND type=?",
+        (sr_id, EventType.QC_FORCE_APPROVED),
+    )
+    assert ev is not None
+
+
+def test_approve_s6_warn_succeeds_without_force_event(
+    db: Database, run_id: str, store: ArtifactStore, review_svc: ReviewService
+) -> None:
+    sr_repo = StageRunRepo(db)
+    art_id = store.create_artifact(run_id, "S6", "qc_report", "qc_report")
+    report = QCReport(
+        video_path="/tmp/final.mp4",
+        video_blob_sha="b" * 64,
+        checks=[QCCheckResult(check_id="subtitle", category="subtitle", status="warn", message="minor timing")],
+    )
+    store.add_json_version(art_id, report.model_dump(mode="json"), "agent", "S6")
+    sr_id = sr_repo.create(run_id, "S6", attempt=1, output_artifact_ids=[art_id])
+    sr_repo.update_status(sr_id, StageStatus.AWAITING_REVIEW.value)
+
+    res = review_svc.approve(sr_id, note="warn is ok", force=True)
+    assert res.new_status == StageStatus.APPROVED
+    ev = db.query_one(
+        "SELECT * FROM event WHERE stage_run_id=? AND type=?",
+        (sr_id, EventType.QC_FORCE_APPROVED),
+    )
+    assert ev is None
+
+
+def test_confirm_reuse_and_rollback_version_and_edit_payload(
+    db: Database, run_id: str, store: ArtifactStore, review_svc: ReviewService
+) -> None:
+    sr_repo = StageRunRepo(db)
+    review_repo = ReviewRepo(db)
+    s0_art = store.create_artifact(run_id, "S0", "brief", "brief")
+    store.add_json_version(s0_art, {"goal": "awareness"}, "human", "owner")
+    s0_sr = sr_repo.create(run_id, "S0", attempt=1, output_artifact_ids=[s0_art])
+    sr_repo.update_status(s0_sr, StageStatus.APPROVED.value, finished=True)
+
+    s1_art = store.create_artifact(run_id, "S1", "creative_angles", "creative_angles")
+    store.add_json_version(s1_art, {"options": [{"id": "opt_1"}]}, "agent", "S1")
+    s1_sr = sr_repo.create(run_id, "S1", attempt=1, output_artifact_ids=[s1_art])
+    sr_repo.update_status(s1_sr, StageStatus.AWAITING_REVIEW.value)
+
+    res_edit = review_svc.edit_payload(s1_sr, "creative_angles", {"options": [{"id": "opt_2"}]}, note="v2")
+    assert res_edit.new_version == 2
+    assert int(store.get_artifact(s1_art)["active_version"]) == 2
+
+    res_rb = review_svc.rollback_version(s1_sr, "creative_angles", 1, note="back to v1")
+    assert res_rb.new_version == 1
+    assert res_rb.new_status == StageStatus.AWAITING_REVIEW
+    assert int(store.get_artifact(s1_art)["active_version"]) == 1
+    rb_reviews = [r for r in review_repo.list_for_stage_run(s1_sr) if r["action"] == "rollback"]
+    assert len(rb_reviews) == 1
+    assert rb_reviews[0]["before_ref"] == "v2"
+    assert rb_reviews[0]["after_ref"] == "v1"
+
+    # Simulate stale stage
+    store.mark_stale(s1_art, True)
+    sr_repo.update_status(s1_sr, StageStatus.STALE.value)
+    res_reuse = review_svc.confirm_reuse(s1_sr, note="still valid")
+    assert res_reuse.new_status == StageStatus.APPROVED
+    assert int(store.get_artifact(s1_art)["is_stale"]) == 0
+    reuse_reviews = [r for r in review_repo.list_for_stage_run(s1_sr) if r["action"] == "confirm_reuse"]
+    assert len(reuse_reviews) == 1
+
+
+def test_rollback_version_from_approved_reopens_and_cascades_stale(
+    db: Database, run_id: str, store: ArtifactStore, review_svc: ReviewService
+) -> None:
+    sr_repo = StageRunRepo(db)
+    s1_art = store.create_artifact(run_id, "S1", "creative_angles", "creative_angles")
+    store.add_json_version(s1_art, {"options": [{"id": "opt_1"}]}, "agent", "S1")
+    ref2 = store.add_json_version(s1_art, {"options": [{"id": "opt_2"}]}, "human", "owner")
+    s1_sr = sr_repo.create(run_id, "S1", attempt=1, output_artifact_ids=[s1_art])
+    sr_repo.update_status(s1_sr, StageStatus.APPROVED.value, finished=True)
+
+    s2_art = store.create_artifact(run_id, "S2", "script", "script")
+    store.add_json_version(
+        s2_art, {"script": "v1"}, "agent", "S2", parents=[ParentRef("artifact", s1_art, ref2.version)]
+    )
+    s2_sr = sr_repo.create(run_id, "S2", attempt=1, output_artifact_ids=[s2_art])
+    sr_repo.update_status(s2_sr, StageStatus.AWAITING_REVIEW.value)
+
+    res_rb = review_svc.rollback_version(s1_sr, "creative_angles", 1, note="reopen to v1")
+    assert res_rb.new_status == StageStatus.AWAITING_REVIEW
+    assert res_rb.new_version == 1
+    assert sr_repo.get(s1_sr)["status"] == StageStatus.AWAITING_REVIEW.value
+    assert sr_repo.get(s2_sr)["status"] == StageStatus.STALE.value
+
+
+def test_confirm_reuse_rejects_unready_upstream(
+    db: Database, run_id: str, store: ArtifactStore, review_svc: ReviewService
+) -> None:
+    sr_repo = StageRunRepo(db)
+    s0_art = store.create_artifact(run_id, "S0", "brief", "brief")
+    store.add_json_version(s0_art, {"goal": "awareness"}, "human", "owner")
+    s0_sr = sr_repo.create(run_id, "S0", attempt=1, output_artifact_ids=[s0_art])
+    sr_repo.update_status(s0_sr, StageStatus.AWAITING_REVIEW.value)
+
+    s1_art = store.create_artifact(run_id, "S1", "creative_angles", "creative_angles")
+    store.add_json_version(s1_art, {"options": [{"id": "opt_1"}]}, "agent", "S1")
+    s1_sr = sr_repo.create(run_id, "S1", attempt=1, output_artifact_ids=[s1_art])
+    sr_repo.update_status(s1_sr, StageStatus.STALE.value)
+
+    with pytest.raises(IllegalTransitionError, match="upstream"):
+        review_svc.confirm_reuse(s1_sr, note="upstream not approved")
+
+    sr_repo.update_status(s0_sr, StageStatus.APPROVED.value, finished=True)
+    store.mark_stale(s0_art, True)
+    with pytest.raises(IllegalTransitionError, match="stale"):
+        review_svc.confirm_reuse(s1_sr, note="upstream has stale artifact")
+
+
+def test_orchestrator_approve_forwards_force(
+    db: Database, project_id: str, store: ArtifactStore, review_svc: ReviewService, tmp_path: Path
+) -> None:
+    run_id = RunRepo(db).create(project_id, auto_advance=False)
+    sr_repo = StageRunRepo(db)
+    art_id = store.create_artifact(run_id, "S6", "qc_report", "qc_report")
+    report = QCReport(
+        video_path="/tmp/final.mp4",
+        video_blob_sha="c" * 64,
+        checks=[QCCheckResult(check_id="specs", category="specs", status="fail", message="bad fps")],
+    )
+    store.add_json_version(art_id, report.model_dump(mode="json"), "agent", "S6")
+    sr_id = sr_repo.create(run_id, "S6", attempt=1, output_artifact_ids=[art_id])
+    sr_repo.update_status(sr_id, StageStatus.AWAITING_REVIEW.value)
+
+    orch = PipelineOrchestrator(
+        settings=Settings(),
+        db=db,
+        artifact_store=store,
+        blobs=BlobStore(tmp_path / "blobs"),
+        review=review_svc,
+        lineage=LineageService(db, store),
+    )
+
+    with pytest.raises(IllegalTransitionError, match="force"):
+        orch.approve(sr_id, note="blocked")
+
+    res = orch.approve(sr_id, note="forced via orch", force=True)
+    assert res.new_status == StageStatus.APPROVED
+    ev = db.query_one(
+        "SELECT * FROM event WHERE stage_run_id=? AND type=?",
+        (sr_id, EventType.QC_FORCE_APPROVED),
+    )
+    assert ev is not None

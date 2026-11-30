@@ -4,6 +4,10 @@ import json
 import sqlite3
 from dataclasses import dataclass
 from pathlib import Path
+from typing import TYPE_CHECKING, Any
+
+if TYPE_CHECKING:
+    from app.services.lineage import LineageService
 
 from app.core.errors import IllegalTransitionError, NotFoundError, StorageError
 from app.core.events import EventRecorder, EventType
@@ -69,6 +73,27 @@ class ReviewService:
         artifacts = self._get_stage_artifacts(sr)
         return bool(artifacts) and all(int(a["active_version"]) > 0 for a in artifacts)
 
+    def _record_illegal_transition(
+        self,
+        exc: IllegalTransitionError,
+        run_id: str,
+        stage_run_id: str,
+        trace_id: str,
+    ) -> None:
+        self._event_recorder.record(
+            EventType.ILLEGAL_TRANSITION,
+            run_id=run_id,
+            stage_run_id=stage_run_id,
+            trace_id=trace_id,
+            actor=self._actor,
+            payload={
+                "current": exc.current,
+                "target": exc.target,
+                "trigger": exc.trigger,
+                "message": str(exc),
+            },
+        )
+
     def _validate_transition_and_record(
         self,
         current: StageStatus | str,
@@ -82,20 +107,19 @@ class ReviewService:
         try:
             validate_transition(current, target, trigger, ctx)
         except IllegalTransitionError as exc:
-            self._event_recorder.record(
-                EventType.ILLEGAL_TRANSITION,
-                run_id=run_id,
-                stage_run_id=stage_run_id,
-                trace_id=trace_id,
-                actor=self._actor,
-                payload={
-                    "current": exc.current,
-                    "target": exc.target,
-                    "trigger": exc.trigger,
-                    "message": str(exc),
-                },
-            )
+            self._record_illegal_transition(exc, run_id, stage_run_id, trace_id)
             raise
+
+    def _get_artifact_by_slot(self, run_id: str, stage_key: str, slot: str) -> sqlite3.Row:
+        row = self._db.query_one(
+            "SELECT * FROM artifact WHERE run_id = ? AND stage_key = ? AND slot = ?",
+            (run_id, stage_key, slot),
+        )
+        if row is None:
+            raise NotFoundError(
+                f"artifact not found for run={run_id}, stage={stage_key}, slot={slot}"
+            )
+        return row
 
     def _validate_s4_ready(self, sr: sqlite3.Row) -> None:
         run_id = sr["run_id"]
@@ -175,7 +199,27 @@ class ReviewService:
                 trigger="approve",
             )
 
-    def approve(self, stage_run_id: str, note: str = "") -> ReviewResult:
+    def _validate_s6_ready(self, sr: sqlite3.Row, force: bool) -> bool:
+        """Return True when S6 has failed QC checks and force=True overrides the block."""
+        qc_art = self._db.query_one(
+            "SELECT id, active_version FROM artifact WHERE run_id = ? AND stage_key = 'S6' AND slot = 'qc_report'",
+            (sr["run_id"],),
+        )
+        if qc_art is None or int(qc_art["active_version"]) <= 0:
+            return False
+        payload = self._store.read_json(qc_art["id"], int(qc_art["active_version"]))
+        if payload.get("overall") == "fail":
+            if not force:
+                raise IllegalTransitionError(
+                    "S6 QC report has fail checks; pass force=True to override",
+                    current=sr["status"],
+                    target=StageStatus.APPROVED.value,
+                    trigger="approve",
+                )
+            return True
+        return False
+
+    def approve(self, stage_run_id: str, note: str = "", force: bool = False) -> ReviewResult:
         illegal_ctx: tuple[str, str, str] | None = None
         try:
             with self._db.transaction():
@@ -189,8 +233,11 @@ class ReviewService:
                     "approve",
                     TransitionContext(has_active_version=has_active),
                 )
+                force_override = False
                 if sr["stage_key"] == "S4":
                     self._validate_s4_ready(sr)
+                elif sr["stage_key"] == "S6":
+                    force_override = self._validate_s6_ready(sr, force=force)
 
                 self._sr_repo.update_status(stage_run_id, StageStatus.APPROVED.value, finished=True)
                 artifacts = self._get_stage_artifacts(sr)
@@ -216,6 +263,16 @@ class ReviewService:
                     actor=self._actor,
                     payload={"note": note} if note else {},
                 )
+                if force_override:
+                    self._event_recorder.record(
+                        EventType.QC_FORCE_APPROVED,
+                        run_id=sr["run_id"],
+                        stage_run_id=stage_run_id,
+                        artifact_id=artifact_id,
+                        trace_id=sr["trace_id"],
+                        actor=self._actor,
+                        payload={"note": note} if note else {},
+                    )
 
                 return ReviewResult(
                     success=True,
@@ -224,20 +281,7 @@ class ReviewService:
                 )
         except IllegalTransitionError as exc:
             if illegal_ctx is not None:
-                run_id, sr_id, trace_id = illegal_ctx
-                self._event_recorder.record(
-                    EventType.ILLEGAL_TRANSITION,
-                    run_id=run_id,
-                    stage_run_id=sr_id,
-                    trace_id=trace_id,
-                    actor=self._actor,
-                    payload={
-                        "current": exc.current,
-                        "target": exc.target,
-                        "trigger": exc.trigger,
-                        "message": str(exc),
-                    },
-                )
+                self._record_illegal_transition(exc, *illegal_ctx)
             raise
 
     def reject(
@@ -382,6 +426,126 @@ class ReviewService:
                 new_stage_run_id=new_sr_id,
             )
 
+    def _finalize_stage_edit(
+        self,
+        *,
+        sr: sqlite3.Row,
+        slot: str,
+        artifact_id: str,
+        old_version: int,
+        new_version: int,
+        action: str,
+        note: str,
+    ) -> ReviewResult:
+        run_id = sr["run_id"]
+        stage_run_id = sr["id"]
+        self._lineage.cascade_stale(
+            run_id,
+            source_stage_key=sr["stage_key"],
+            actor=self._actor,
+        )
+        self._sr_repo.update_status(
+            stage_run_id,
+            StageStatus.AWAITING_REVIEW.value,
+        )
+        self._review_repo.create(
+            stage_run_id=stage_run_id,
+            actor=self._actor,
+            action=action,
+            artifact_id=artifact_id,
+            artifact_version=new_version,
+            before_ref=f"v{old_version}",
+            after_ref=f"v{new_version}",
+            note=note or None,
+        )
+        event_payload: dict[str, Any] = {
+            "slot": slot,
+            "before_version": old_version,
+            "after_version": new_version,
+            "note": note,
+        }
+        if action != "edit":
+            event_payload["action"] = action
+        self._event_recorder.record(
+            EventType.STAGE_EDITED,
+            run_id=run_id,
+            stage_run_id=stage_run_id,
+            artifact_id=artifact_id,
+            trace_id=sr["trace_id"],
+            actor=self._actor,
+            payload=event_payload,
+        )
+        return ReviewResult(
+            success=True,
+            stage_run_id=stage_run_id,
+            new_status=StageStatus.AWAITING_REVIEW,
+            new_version=new_version,
+        )
+
+    def edit_payload(
+        self,
+        stage_run_id: str,
+        slot: str,
+        payload: dict[str, Any],
+        note: str = "",
+    ) -> ReviewResult:
+        """Apply an in-memory JSON payload edit to an artifact slot and cascade stale downstream."""
+        if not isinstance(payload, dict):
+            raise StorageError(f"payload JSON must be a dict, got {type(payload).__name__}")
+
+        illegal_ctx: tuple[str, str, str] | None = None
+        try:
+            with self._db.transaction():
+                sr = self._sr_repo.get(stage_run_id)
+                run_id = sr["run_id"]
+                stage_key = sr["stage_key"]
+                illegal_ctx = (run_id, stage_run_id, sr["trace_id"])
+
+                row = self._get_artifact_by_slot(run_id, stage_key, slot)
+                artifact_id = row["id"]
+                old_version = int(row["active_version"])
+
+                validate_transition(
+                    sr["status"],
+                    StageStatus.AWAITING_REVIEW,
+                    "edit",
+                )
+
+                parent_rows = self._db.query(
+                    "SELECT parent_type, parent_id, parent_version FROM lineage_edge WHERE child_artifact_id = ? AND child_version = ?",
+                    (artifact_id, old_version),
+                )
+                direct_parents = [
+                    ParentRef(
+                        parent_type=p["parent_type"],
+                        parent_id=p["parent_id"],
+                        parent_version=int(p["parent_version"]),
+                    )
+                    for p in parent_rows
+                ]
+
+                version_ref = self._store.add_json_version(
+                    artifact_id=artifact_id,
+                    payload=payload,
+                    created_by_type="human",
+                    created_by=self._actor,
+                    stage_run_id=stage_run_id,
+                    parents=direct_parents,
+                )
+                return self._finalize_stage_edit(
+                    sr=sr,
+                    slot=slot,
+                    artifact_id=artifact_id,
+                    old_version=old_version,
+                    new_version=version_ref.version,
+                    action="edit",
+                    note=note,
+                )
+        except IllegalTransitionError as exc:
+            if illegal_ctx is not None:
+                self._record_illegal_transition(exc, *illegal_ctx)
+            raise
+
     def edit(
         self,
         stage_run_id: str,
@@ -397,98 +561,143 @@ class ReviewService:
         except Exception as exc:
             raise StorageError(f"invalid JSON payload in {new_payload_path}: {exc}") from exc
 
-        if not isinstance(payload, dict):
-            raise StorageError(f"payload JSON must be a dict, got {type(payload).__name__}")
+        return self.edit_payload(
+            stage_run_id=stage_run_id,
+            slot=slot,
+            payload=payload,
+            note=note,
+        )
 
-        with self._db.transaction():
-            sr = self._sr_repo.get(stage_run_id)
-            run_id = sr["run_id"]
-            stage_key = sr["stage_key"]
+    def rollback_version(
+        self,
+        stage_run_id: str,
+        slot: str,
+        target_version: int,
+        note: str = "",
+    ) -> ReviewResult:
+        """Roll back an artifact slot's active version and cascade stale downstream."""
+        illegal_ctx: tuple[str, str, str] | None = None
+        try:
+            with self._db.transaction():
+                sr = self._sr_repo.get(stage_run_id)
+                run_id = sr["run_id"]
+                stage_key = sr["stage_key"]
+                illegal_ctx = (run_id, stage_run_id, sr["trace_id"])
 
-            row = self._db.query_one(
-                "SELECT * FROM artifact WHERE run_id = ? AND stage_key = ? AND slot = ?",
-                (run_id, stage_key, slot),
-            )
-            if row is None:
-                raise NotFoundError(
-                    f"artifact not found for run={run_id}, stage={stage_key}, slot={slot}"
+                row = self._get_artifact_by_slot(run_id, stage_key, slot)
+                artifact_id = row["id"]
+                old_version = int(row["active_version"])
+
+                trigger = (
+                    "reopen"
+                    if sr["status"] == StageStatus.APPROVED.value
+                    else "rollback_version"
+                )
+                validate_transition(
+                    sr["status"],
+                    StageStatus.AWAITING_REVIEW,
+                    trigger,
                 )
 
-            artifact_id = row["id"]
-            old_version = int(row["active_version"])
-
-            self._validate_transition_and_record(
-                sr["status"],
-                StageStatus.AWAITING_REVIEW,
-                "edit",
-                run_id=run_id,
-                stage_run_id=stage_run_id,
-                trace_id=sr["trace_id"],
-            )
-
-            parent_rows = self._db.query(
-                "SELECT parent_type, parent_id, parent_version FROM lineage_edge WHERE child_artifact_id = ? AND child_version = ?",
-                (artifact_id, old_version),
-            )
-            direct_parents = [
-                ParentRef(
-                    parent_type=p["parent_type"],
-                    parent_id=p["parent_id"],
-                    parent_version=int(p["parent_version"]),
+                self._store.set_active_version(artifact_id, target_version)
+                self._store.mark_stale(artifact_id, False)
+                return self._finalize_stage_edit(
+                    sr=sr,
+                    slot=slot,
+                    artifact_id=artifact_id,
+                    old_version=old_version,
+                    new_version=target_version,
+                    action="rollback",
+                    note=note,
                 )
-                for p in parent_rows
-            ]
+        except IllegalTransitionError as exc:
+            if illegal_ctx is not None:
+                self._record_illegal_transition(exc, *illegal_ctx)
+            raise
 
-            version_ref = self._store.add_json_version(
-                artifact_id=artifact_id,
-                payload=payload,
-                created_by_type="human",
-                created_by=self._actor,
-                stage_run_id=stage_run_id,
-                parents=direct_parents,
+    def _check_upstream_reuse_ready(self, run_id: str, stage_key: str) -> tuple[bool, bool]:
+        stage_def = StageRegistry.get(stage_key)
+        upstream_all_approved = True
+        upstream_has_stale = False
+        for input_key in stage_def.input_keys:
+            latest = self._sr_repo.get_latest(run_id, input_key)
+            if latest is None or latest["status"] != StageStatus.APPROVED.value:
+                upstream_all_approved = False
+            stale_art = self._db.query_one(
+                "SELECT 1 FROM artifact WHERE run_id = ? AND stage_key = ? AND is_stale = 1",
+                (run_id, input_key),
             )
-            new_version = version_ref.version
+            if stale_art is not None:
+                upstream_has_stale = True
+        return upstream_all_approved, upstream_has_stale
 
-            self._lineage.cascade_stale(
-                run_id,
-                source_stage_key=stage_key,
-                actor=self._actor,
-            )
-            self._sr_repo.update_status(
-                stage_run_id,
-                StageStatus.AWAITING_REVIEW.value,
-            )
-            self._review_repo.create(
-                stage_run_id=stage_run_id,
-                actor=self._actor,
-                action="edit",
-                artifact_id=artifact_id,
-                artifact_version=new_version,
-                before_ref=f"v{old_version}",
-                after_ref=f"v{new_version}",
-                note=note or None,
-            )
-            self._event_recorder.record(
-                EventType.STAGE_EDITED,
-                run_id=run_id,
-                stage_run_id=stage_run_id,
-                artifact_id=artifact_id,
-                trace_id=sr["trace_id"],
-                actor=self._actor,
-                payload={
-                    "slot": slot,
-                    "before_version": old_version,
-                    "after_version": new_version,
-                    "note": note,
-                },
-            )
+    def confirm_reuse(self, stage_run_id: str, note: str = "") -> ReviewResult:
+        """Confirm reuse of a stale stage output after upstream stages are approved and clean."""
+        illegal_ctx: tuple[str, str, str] | None = None
+        try:
+            with self._db.transaction():
+                sr = self._sr_repo.get(stage_run_id)
+                run_id = sr["run_id"]
+                illegal_ctx = (run_id, stage_run_id, sr["trace_id"])
 
-            return ReviewResult(
-                success=True,
-                stage_run_id=stage_run_id,
-                new_status=StageStatus.AWAITING_REVIEW,
-                new_version=new_version,
-            )
+                upstream_all_approved, upstream_has_stale = self._check_upstream_reuse_ready(
+                    run_id, sr["stage_key"]
+                )
+                validate_transition(
+                    sr["status"],
+                    StageStatus.APPROVED,
+                    "reuse",
+                    TransitionContext(
+                        upstream_all_approved=upstream_all_approved,
+                        upstream_has_stale=upstream_has_stale,
+                    ),
+                )
+
+                artifacts = self._get_stage_artifacts(sr)
+                for art in artifacts:
+                    self._store.mark_stale(art["id"], False)
+
+                self._sr_repo.update_status(
+                    stage_run_id,
+                    StageStatus.APPROVED.value,
+                    finished=True,
+                )
+                artifact_id: str | None = None
+                artifact_version: int | None = None
+                if artifacts:
+                    artifact_id = artifacts[0]["id"]
+                    artifact_version = int(artifacts[0]["active_version"])
+
+                self._review_repo.create(
+                    stage_run_id=stage_run_id,
+                    actor=self._actor,
+                    action="confirm_reuse",
+                    artifact_id=artifact_id,
+                    artifact_version=artifact_version,
+                    note=note or None,
+                )
+                event_payload: dict[str, Any] = {"action": "confirm_reuse"}
+                if note:
+                    event_payload["note"] = note
+                self._event_recorder.record(
+                    EventType.STAGE_APPROVED,
+                    run_id=run_id,
+                    stage_run_id=stage_run_id,
+                    artifact_id=artifact_id,
+                    trace_id=sr["trace_id"],
+                    actor=self._actor,
+                    payload=event_payload,
+                )
+
+                return ReviewResult(
+                    success=True,
+                    stage_run_id=stage_run_id,
+                    new_status=StageStatus.APPROVED,
+                )
+        except IllegalTransitionError as exc:
+            if illegal_ctx is not None:
+                self._record_illegal_transition(exc, *illegal_ctx)
+            raise
 
     def regenerate(self, stage_run_id: str, feedback_text: str) -> ReviewResult:
         with self._db.transaction():
