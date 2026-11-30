@@ -535,20 +535,36 @@ def test_worker_once_command(
     assert res_bad.exit_code == 1
 
 
-def test_worker_polling_keyboard_interrupt(
+def test_worker_polling_keyboard_interrupt_and_transient_error_recovery(
     runner: CliRunner,
     cli_env: tuple[Path, Path, str, Database],
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:
     config_file, _, _, _ = cli_env
 
-    def fake_sleep(_seconds: float) -> None:
-        raise KeyboardInterrupt()
+    run_calls = 0
+    sleep_calls: list[float] = []
 
+    def fake_run_once(_self: Any) -> bool:
+        nonlocal run_calls
+        run_calls += 1
+        if run_calls == 1:
+            raise RuntimeError("transient sqlite busy")
+        return False
+
+    def fake_sleep(seconds: float) -> None:
+        sleep_calls.append(seconds)
+        if len(sleep_calls) >= 2:
+            raise KeyboardInterrupt()
+
+    monkeypatch.setattr("app.cli.main.SQLiteWorker.run_once", fake_run_once)
     monkeypatch.setattr("app.cli.main.time.sleep", fake_sleep)
     res = runner.invoke(app, ["--config", str(config_file), "worker", "--poll-interval", "0.05"])
     assert res.exit_code == 0, res.output
+    assert run_calls == 2
+    assert sleep_calls == [0.05, 0.05]
     assert "worker started" in res.output
+    assert "worker polling error: transient sqlite busy" in res.output
     assert "worker stopped" in res.output
 
 

@@ -31,7 +31,7 @@ from app.services.export import ExportService
 from app.services.lineage import LineageService
 from app.services.metrics import CsvValidationError, MetricsService
 from app.services.orchestrator import PipelineOrchestrator
-from app.services.review import ReviewService
+from app.services.review import ReviewResult, ReviewService
 from app.services.s4_assets import AssetBundleService
 from app.stages.models import MetricEntry, Script, Storyboard
 from app.stages.registry import StageRegistry
@@ -691,7 +691,7 @@ def _run_review_stage_action(
     stage_key: str,
     action_label: str,
     error_label: str,
-    action_fn: Callable[[ReviewService, str], None],
+    action_fn: Callable[[ReviewService, str], ReviewResult],
 ) -> None:
     try:
         database = _database(settings)
@@ -1398,7 +1398,12 @@ def worker_cmd(
         typer.echo(f"worker started (poll_interval={interval}s)")
         try:
             while True:
-                did_work = worker.run_once()
+                try:
+                    did_work = worker.run_once()
+                except Exception as exc:
+                    get_logger("cli").exception("worker polling error", error=str(exc))
+                    typer.echo(f"worker polling error: {exc}", err=True)
+                    did_work = False
                 if not did_work:
                     time.sleep(interval)
         except KeyboardInterrupt:
