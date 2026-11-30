@@ -10,6 +10,7 @@ from app.stages.s4_assets import s4_assets_runner
 from app.stages.s5_compose import s5_compose_runner
 from app.stages.s6_qc import s6_qc_runner
 from app.stages.s7_export import s7_export_runner
+from app.stages.s8_metrics import s8_metrics_runner
 
 
 def _make_placeholder_runner(stage_key: str, output_slots: list[str]) -> StageRunner:
@@ -129,7 +130,7 @@ BUILTIN_STAGES: tuple[StageDef, ...] = (
         optional=True,
         input_keys=["S7"],
         output_slots=["metrics_data"],
-        runner=_make_placeholder_runner("S8", ["metrics_data"]),
+        runner=s8_metrics_runner,
     ),
 )
 

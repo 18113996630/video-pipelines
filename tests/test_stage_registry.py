@@ -157,19 +157,42 @@ def test_get_unknown_stage_raises_not_found_error() -> None:
         StageRegistry.get_downstream_keys("UNKNOWN")
 
 
-def test_placeholder_runners_produce_valid_payloads() -> None:
-    placeholder_stages = [s for s in BUILTIN_STAGES if s.key == "S8"]
-    for stage in placeholder_stages:
-        ctx = _dummy_context(stage.key)
-        result = stage.runner(ctx)
-        assert isinstance(result, StageResult)
-        assert set(result.output_payloads.keys()) == set(stage.output_slots)
-        for slot in stage.output_slots:
-            payload = result.output_payloads[slot]
-            assert isinstance(payload, dict)
-            assert payload.get("status") == "ok"
-            assert payload.get("stage") == stage.key
-            assert payload.get("slot") == slot
+def test_all_builtin_stages_wire_real_runners() -> None:
+    from app.stages.s0_brief import s0_brief_runner
+    from app.stages.s1_creative import s1_creative_runner
+    from app.stages.s2_script import s2_script_runner
+    from app.stages.s3_storyboard import s3_storyboard_runner
+    from app.stages.s4_assets import s4_assets_runner
+    from app.stages.s5_compose import s5_compose_runner
+    from app.stages.s6_qc import s6_qc_runner
+    from app.stages.s7_export import s7_export_runner
+    from app.stages.s8_metrics import s8_metrics_runner
+
+    expected_runners = {
+        "S0": s0_brief_runner,
+        "S1": s1_creative_runner,
+        "S2": s2_script_runner,
+        "S3": s3_storyboard_runner,
+        "S4": s4_assets_runner,
+        "S5": s5_compose_runner,
+        "S6": s6_qc_runner,
+        "S7": s7_export_runner,
+        "S8": s8_metrics_runner,
+    }
+    for stage in BUILTIN_STAGES:
+        assert stage.runner is expected_runners[stage.key]
+        assert stage.runner.__name__ != "_runner"
+
+
+def test_s8_stage_wires_real_metrics_runner() -> None:
+    from app.stages.s8_metrics import s8_metrics_runner
+
+    stage = StageRegistry.get("S8")
+    assert stage.runner is s8_metrics_runner
+    assert stage.gate_required is False
+    assert stage.optional is True
+    assert stage.input_keys == ["S7"]
+    assert stage.output_slots == ["metrics_data"]
 
 
 def test_s6_stage_wires_real_qc_runner() -> None:
