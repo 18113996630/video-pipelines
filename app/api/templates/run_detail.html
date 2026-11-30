@@ -1,0 +1,11 @@
+{% extends "base.html" %}
+{% block title %}Run {{ run['id'] }} - Video Pipelines Studio{% endblock %}
+
+{% block nav_extra %}
+<a href="/runs/{{ run['id'] }}/qc">QC Report</a>
+<a href="/runs/{{ run['id'] }}/export">Export</a>
+{% endblock %}
+
+{% block content %}
+{% include "partials/run_pipeline.html" %}
+{% endblock %}

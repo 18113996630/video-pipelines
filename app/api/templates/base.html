@@ -1,0 +1,27 @@
+<!doctype html>
+<html lang="zh-CN">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <title>{% block title %}Video Pipelines Studio{% endblock %}</title>
+  <link rel="stylesheet" href="/static/style.css">
+  <script src="/static/htmx.min.js"></script>
+</head>
+<body>
+  <header class="topbar">
+    <a class="brand" href="/runs">Video Pipelines Studio</a>
+    <nav>
+      <a href="/runs">Runs</a>
+      {% block nav_extra %}{% endblock %}
+    </nav>
+  </header>
+  <main class="container">
+    {% if error_message %}
+    <div class="alert alert-error" role="alert">
+      <strong>Error:</strong> {{ error_message }}
+    </div>
+    {% endif %}
+    {% block content %}{% endblock %}
+  </main>
+</body>
+</html>

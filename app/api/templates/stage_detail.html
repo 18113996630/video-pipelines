@@ -1,0 +1,696 @@
+{% extends "base.html" %}
+{% block title %}{{ stage.key }} · {{ stage.name }} - {{ run['id'] }}{% endblock %}
+
+{% block nav_extra %}
+<a href="/runs/{{ run['id'] }}">Run {{ run['id'] }}</a>
+<a href="/runs/{{ run['id'] }}/qc">QC Report</a>
+<a href="/runs/{{ run['id'] }}/export">Export</a>
+{% endblock %}
+
+{% block content %}
+<section class="card">
+  <div style="display:flex; justify-content:space-between; align-items:center; flex-wrap:wrap; gap:10px;">
+    <div>
+      <h2 style="margin:0;">{{ stage.key }} · {{ stage.name }}</h2>
+      <div class="muted">
+        Run: <a href="/runs/{{ run['id'] }}"><code>{{ run['id'] }}</code></a> |
+        Project: <strong>{{ project['name'] }}</strong> |
+        Status: <span class="badge status-{{ status }}">{{ status }}</span> |
+        Attempt: {{ stage_run['attempt'] if stage_run else "-" }}
+      </div>
+    </div>
+    <div class="row-inline">
+      {% if stage.key == "S6" %}<a class="btn" href="/runs/{{ run['id'] }}/qc">Open QC Review UI</a>{% endif %}
+      {% if stage.key == "S7" %}<a class="btn" href="/runs/{{ run['id'] }}/export">Open Export Package</a>{% endif %}
+      <a class="btn btn-secondary" href="/runs/{{ run['id'] }}">Back to Pipeline</a>
+    </div>
+  </div>
+
+  {% if stage_run and stage_run['feedback_text'] %}
+  <div class="alert alert-info" style="margin-top:10px;">
+    <strong>Feedback:</strong> {{ stage_run['feedback_text'] }}
+  </div>
+  {% endif %}
+  {% if stage_run and stage_run['error'] %}
+  <div class="alert alert-warn" style="margin-top:10px;">
+    <strong>Note / Error:</strong> {{ stage_run['error'] }}
+  </div>
+  {% endif %}
+  {% if stale_impact %}
+  <div class="muted" style="margin-top:8px;">
+    Editing or regenerating this stage will mark downstream artifacts stale:
+    {% for item in stale_impact %}
+    <code>{{ item.stage_key }}/{{ item.slot }}</code>{% if not loop.last %}, {% endif %}
+    {% endfor %}
+  </div>
+  {% endif %}
+</section>
+
+{% if variant_run_id or variant_runs %}
+<section class="card">
+  <h3>Branched Variant Runs</h3>
+  {% if variant_run_id %}
+  <div class="alert alert-ok">
+    Created branched variant Run: <a href="/runs/{{ variant_run_id }}"><code>{{ variant_run_id }}</code></a>
+  </div>
+  {% endif %}
+  {% if variant_runs %}
+  <ul>
+    {% for vr in variant_runs %}
+    <li><a href="/runs/{{ vr['id'] }}"><code>{{ vr['id'] }}</code></a> ({{ vr['status'] }})</li>
+    {% endfor %}
+  </ul>
+  {% endif %}
+</section>
+{% endif %}
+
+{# --- Stage-specific structured UIs --- #}
+{% if stage.key == "S0" and payloads_by_slot.get("brief") %}
+{% set brief = payloads_by_slot["brief"] %}
+<section class="card">
+  <h3>S0 · Structured Brief Editor</h3>
+  <form method="post" action="/runs/{{ run['id'] }}/stages/S0/edit-brief">
+    <div class="grid grid-2">
+      <div class="form-row">
+        <label for="s0_goal">Goal</label>
+        <select id="s0_goal" name="goal">
+          {% for g in ["awareness", "conversion", "retention", "event_promo"] %}
+          <option value="{{ g }}" {% if brief.get("goal") == g %}selected{% endif %}>{{ g }}</option>
+          {% endfor %}
+        </select>
+      </div>
+      <div class="form-row">
+        <label for="s0_audience">Audience Ref</label>
+        <input id="s0_audience" type="text" name="audience_ref" value="{{ brief.get('audience_ref', '') }}" required>
+      </div>
+      <div class="form-row">
+        <label for="s0_sp">Primary Selling Points (comma-separated, 1-3)</label>
+        <input id="s0_sp" type="text" name="primary_selling_point_refs_text" value="{{ (brief.get('primary_selling_point_refs') or [])|join(', ') }}" required>
+      </div>
+      <div class="form-row">
+        <label for="s0_dur">Duration Target (s)</label>
+        <input id="s0_dur" type="number" step="0.5" name="duration_target_s" value="{{ brief.get('duration_target_s', 30) }}" required>
+      </div>
+      <div class="form-row">
+        <label for="s0_plat">Platform</label>
+        <input id="s0_plat" type="text" name="platform" value="{{ brief.get('platform', 'douyin') }}" required>
+      </div>
+      <div class="form-row">
+        <label for="s0_lang">Language</label>
+        <input id="s0_lang" type="text" name="language" value="{{ brief.get('language', 'zh-CN') }}" required>
+      </div>
+      <div class="form-row">
+        <label for="s0_tone">Tone</label>
+        <input id="s0_tone" type="text" name="tone" value="{{ brief.get('tone') or '' }}">
+      </div>
+      <div class="form-row">
+        <label for="s0_inc">Must Include (comma-separated)</label>
+        <input id="s0_inc" type="text" name="must_include" value="{{ (brief.get('must_include') or [])|join(', ') }}">
+      </div>
+      <div class="form-row">
+        <label for="s0_avoid">Must Avoid (comma-separated)</label>
+        <input id="s0_avoid" type="text" name="must_avoid" value="{{ (brief.get('must_avoid') or [])|join(', ') }}">
+      </div>
+      <div class="form-row">
+        <label for="s0_note">Edit Note</label>
+        <input id="s0_note" type="text" name="note" value="">
+      </div>
+    </div>
+    <button class="btn" type="submit">Save Brief</button>
+  </form>
+</section>
+{% endif %}
+
+{% if stage.key == "S1" and payloads_by_slot.get("creative_angles") %}
+{% set ca = payloads_by_slot["creative_angles"] %}
+{% set selected_ids = ca.get("selected_option_ids") or [] %}
+<section class="card">
+  <h3>S1 · Creative Directions (Select 1 or 2 to Branch Variant)</h3>
+  <form method="post" action="/runs/{{ run['id'] }}/s1/select">
+    <div class="grid grid-3">
+      {% for opt in ca.get("options", []) %}
+      <label class="card" style="margin:0; font-weight:normal; cursor:pointer;">
+        <div class="row-inline" style="justify-content:space-between;">
+          <span>
+            <input type="checkbox" name="option_ids" value="{{ opt['id'] }}" {% if opt['id'] in selected_ids %}checked{% endif %}>
+            <strong>{{ opt['id'] }}</strong>
+          </span>
+          <span class="badge">{{ opt['hook_type'] }}</span>
+        </div>
+        <div style="margin-top:6px;"><strong>Narrative:</strong> {{ opt['narrative_structure'] }}</div>
+        <div><strong>Emotion:</strong> {{ opt['target_emotion'] }}</div>
+        <div><strong>Selling Points:</strong> {{ (opt.get('selling_point_refs') or [])|join(', ') }}</div>
+        {% if opt.get('scene_ref') %}<div><strong>Scene:</strong> {{ opt['scene_ref'] }}</div>{% endif %}
+        {% if opt.get('recommendation_reason') %}<div class="muted">{{ opt['recommendation_reason'] }}</div>{% endif %}
+        {% if opt.get('risk_notes') %}<div class="muted">Risks: {{ opt['risk_notes']|join('; ') }}</div>{% endif %}
+      </label>
+      {% endfor %}
+    </div>
+    <div style="margin-top:12px;">
+      <button class="btn" type="submit">Confirm Selection &amp; Advance</button>
+    </div>
+  </form>
+</section>
+{% endif %}
+
+{% if stage.key == "S2" %}
+{% set fc = payloads_by_slot.get("fact_check_report") %}
+{% if fc %}
+<section class="card">
+  <h3>S2 · FactCheckReport</h3>
+  <div class="row-inline" style="margin-bottom:10px;">
+    <span class="badge {% if fc.get('passed') %}badge-pass{% else %}badge-fail{% endif %}">
+      {{ "PASSED" if fc.get("passed") else "FAILED" }}
+    </span>
+    <span>Errors: <strong>{{ fc.get("total_errors", 0) }}</strong></span>
+    <span>Warnings: <strong>{{ fc.get("total_warnings", 0) }}</strong></span>
+  </div>
+  {% if fc.get("issues") %}
+  <table>
+    <thead>
+      <tr>
+        <th>Severity</th>
+        <th>Segment</th>
+        <th>Rule ID</th>
+        <th>Message</th>
+        <th>Evidence</th>
+      </tr>
+    </thead>
+    <tbody>
+      {% for iss in fc["issues"] %}
+      <tr>
+        <td><span class="badge badge-{{ 'fail' if iss['severity'] == 'error' else 'warn' }}">{{ iss["severity"] }}</span></td>
+        <td>{{ iss["segment_idx"] if iss["segment_idx"] is not none else "global" }}</td>
+        <td><code>{{ iss["rule_id"] }}</code></td>
+        <td>{{ iss["message"] }}</td>
+        <td>{{ iss.get("evidence") or "-" }}</td>
+      </tr>
+      {% endfor %}
+    </tbody>
+  </table>
+  {% else %}
+  <p class="muted">No fact check issues detected.</p>
+  {% endif %}
+</section>
+{% endif %}
+
+{% set script = payloads_by_slot.get("script") %}
+{% if script %}
+<section class="card">
+  <h3>S2 · Per-Segment Script Editor</h3>
+  <form method="post" action="/runs/{{ run['id'] }}/stages/S2/edit-script">
+    <div class="card">
+      <strong>Hook</strong>
+      <div class="grid grid-3" style="margin-top:8px;">
+        <div>
+          <label>Lines (one per line)</label>
+          <textarea name="hook_lines" rows="2">{{ (script['hook']['lines'] or [])|join('\n') }}</textarea>
+        </div>
+        <div>
+          <label>Subtitle</label>
+          <input type="text" name="hook_subtitle" value="{{ script['hook']['subtitle'] }}" required>
+        </div>
+        <div>
+          <label>Duration (s, max 3.0)</label>
+          <input type="number" step="0.1" max="3.0" min="0.1" name="hook_duration_s" value="{{ script['hook']['duration_s'] }}" required>
+        </div>
+      </div>
+    </div>
+
+    {% for seg in script['segments'] %}
+    <div class="card">
+      <strong>Segment #{{ seg['idx'] }}</strong>
+      <div class="grid grid-3" style="margin-top:8px;">
+        <div>
+          <label>Lines (one per line)</label>
+          <textarea name="seg_{{ seg['idx'] }}_lines" rows="2">{{ (seg['lines'] or [])|join('\n') }}</textarea>
+        </div>
+        <div>
+          <label>Subtitle</label>
+          <input type="text" name="seg_{{ seg['idx'] }}_subtitle" value="{{ seg['subtitle'] }}" required>
+        </div>
+        <div>
+          <label>Duration (s)</label>
+          <input type="number" step="0.1" min="0.1" name="seg_{{ seg['idx'] }}_duration_s" value="{{ seg['duration_s'] }}" required>
+        </div>
+        <div>
+          <label>Selling Point Ref</label>
+          <input type="text" name="seg_{{ seg['idx'] }}_selling_point_ref" value="{{ seg.get('selling_point_ref') or '' }}">
+        </div>
+        <div>
+          <label>Visual Hint</label>
+          <input type="text" name="seg_{{ seg['idx'] }}_visual_hint" value="{{ seg.get('visual_hint') or '' }}">
+        </div>
+      </div>
+    </div>
+    {% endfor %}
+
+    <div class="card">
+      <strong>CTA</strong>
+      <div class="grid grid-3" style="margin-top:8px;">
+        <div>
+          <label>Lines (one per line)</label>
+          <textarea name="cta_lines" rows="2">{{ (script['cta']['lines'] or [])|join('\n') }}</textarea>
+        </div>
+        <div>
+          <label>Subtitle</label>
+          <input type="text" name="cta_subtitle" value="{{ script['cta']['subtitle'] }}" required>
+        </div>
+        <div>
+          <label>Duration (s)</label>
+          <input type="number" step="0.1" min="0.1" name="cta_duration_s" value="{{ script['cta']['duration_s'] }}" required>
+        </div>
+      </div>
+    </div>
+
+    <div class="form-row">
+      <label for="s2_note">Edit Note</label>
+      <input id="s2_note" type="text" name="note" value="">
+    </div>
+    <button class="btn" type="submit">Save Script &amp; Re-run Fact Check</button>
+  </form>
+</section>
+{% endif %}
+{% endif %}
+
+{% if stage.key == "S3" and payloads_by_slot.get("storyboard") %}
+{% set sb = payloads_by_slot["storyboard"] %}
+<section class="card">
+  <h3>S3 · Storyboard Shot Table</h3>
+  <form method="post" action="/runs/{{ run['id'] }}/stages/S3/edit-storyboard">
+    <div class="form-row" style="max-width:320px;">
+      <label for="bgm_ref">BGM Asset Ref</label>
+      <input id="bgm_ref" type="text" name="bgm_ref" value="{{ sb.get('bgm_ref') or '' }}">
+    </div>
+    <table>
+      <thead>
+        <tr>
+          <th>Shot ID</th>
+          <th>Source Type</th>
+          <th>Asset ID</th>
+          <th>Span (start / end / speed)</th>
+          <th>Gen Prompt</th>
+          <th>Duration (s)</th>
+          <th>Description</th>
+          <th>UI Visible</th>
+          <th>Transition</th>
+        </tr>
+      </thead>
+      <tbody>
+        {% for shot in sb["shots"] %}
+        {% set idx = loop.index0 %}
+        <tr>
+          <td><code>{{ shot["id"] }}</code> (seg {{ shot["subtitle_segment_idx"] }})</td>
+          <td>
+            <select name="shot_{{ idx }}_source_type">
+              {% for st_type in ["real_recording", "ai_generated", "template", "stock"] %}
+              <option value="{{ st_type }}" {% if shot["source_type"] == st_type %}selected{% endif %}>{{ st_type }}</option>
+              {% endfor %}
+            </select>
+          </td>
+          <td><input type="text" name="shot_{{ idx }}_asset_id" value="{{ shot.get('asset_id') or '' }}"></td>
+          <td>
+            {% set sp = shot.get("source_span") or {} %}
+            <input type="text" name="shot_{{ idx }}_span_start_s" value="{{ sp.get('start_s', '') }}" placeholder="start" style="width:64px;">
+            <input type="text" name="shot_{{ idx }}_span_end_s" value="{{ sp.get('end_s', '') }}" placeholder="end" style="width:64px;">
+            <input type="text" name="shot_{{ idx }}_span_speed" value="{{ sp.get('speed', '') }}" placeholder="1.0" style="width:54px;">
+          </td>
+          <td><textarea name="shot_{{ idx }}_gen_prompt" rows="2">{{ shot.get("gen_prompt") or "" }}</textarea></td>
+          <td><input type="number" step="0.1" min="0.1" name="shot_{{ idx }}_duration_s" value="{{ shot['duration_s'] }}" style="width:74px;"></td>
+          <td><input type="text" name="shot_{{ idx }}_description" value="{{ shot['description'] }}"></td>
+          <td>
+            <input type="checkbox" name="shot_{{ idx }}_ui_visible" value="true" {% if shot["ui_visible"] %}checked{% endif %}>
+          </td>
+          <td>
+            <select name="shot_{{ idx }}_transition">
+              {% for tr in ["cut", "crossfade", "slide"] %}
+              <option value="{{ tr }}" {% if shot["transition"] == tr %}selected{% endif %}>{{ tr }}</option>
+              {% endfor %}
+            </select>
+          </td>
+        </tr>
+        {% endfor %}
+      </tbody>
+    </table>
+    <div class="form-row" style="margin-top:10px;">
+      <label for="s3_note">Edit Note</label>
+      <input id="s3_note" type="text" name="note" value="">
+    </div>
+    <button class="btn" type="submit">Save Storyboard</button>
+  </form>
+</section>
+{% endif %}
+
+{% if stage.key == "S4" and payloads_by_slot.get("asset_bundle") %}
+{% set bundle = payloads_by_slot["asset_bundle"] %}
+{% set shots_list = (s3_storyboard.get("shots") if s3_storyboard else []) %}
+{% set all_shot_ids = [] %}
+{% for sh in shots_list %}{% set _ = all_shot_ids.append(sh["id"]) %}{% endfor %}
+{% for sh_id in bundle.get("candidates", {}).keys() %}{% if sh_id not in all_shot_ids %}{% set _ = all_shot_ids.append(sh_id) %}{% endif %}{% endfor %}
+{% for sh_id in bundle.get("clips", {}).keys() %}{% if sh_id not in all_shot_ids %}{% set _ = all_shot_ids.append(sh_id) %}{% endif %}{% endfor %}
+{% for sh_id in bundle.get("selections", {}).keys() %}{% if sh_id not in all_shot_ids %}{% set _ = all_shot_ids.append(sh_id) %}{% endif %}{% endfor %}
+
+<section class="card">
+  <h3>S4 · Voiceover Track</h3>
+  {% if bundle.get("voiceover_error") %}
+  <div class="alert alert-error">Voiceover Error: {{ bundle["voiceover_error"] }}</div>
+  {% endif %}
+  {% if bundle.get("voiceover") %}
+  {% set vo = bundle["voiceover"] %}
+  <p class="muted">
+    Voice: <strong>{{ vo["voice"] }}</strong> | Speed: <strong>{{ vo["speed"] }}</strong> |
+    Duration: <strong>{{ "%.2f"|format(vo["duration_s"]) }} s</strong> | Provider: {{ vo["provider"] }}
+  </p>
+  {% if media_url(vo["audio_path"]) %}
+  <audio controls src="{{ media_url(vo['audio_path']) }}"></audio>
+  {% endif %}
+  {% endif %}
+  <form method="post" action="/runs/{{ run['id'] }}/s4/regen-voiceover" class="row-inline" style="margin-top:10px;">
+    <input type="text" name="voice" placeholder="Voice (optional)" style="width:200px;">
+    <input type="text" name="speed" placeholder="Speed (e.g. 1.0)" style="width:140px;">
+    <button class="btn btn-secondary" type="submit">Regenerate Voiceover</button>
+  </form>
+</section>
+
+<section class="card">
+  <h3>S4 · Shots Media &amp; Selection</h3>
+  {% for shot_id in all_shot_ids %}
+  <div class="card">
+    <div style="display:flex; justify-content:space-between; align-items:center;">
+      <strong>Shot <code>{{ shot_id }}</code></strong>
+      {% set sel = bundle.get("selections", {}).get(shot_id) %}
+      {% if sel %}
+      <span class="badge badge-pass">Selected: {{ sel["resolved_source_type"] }}{% if sel.get("candidate_idx") is not none %} #{{ sel["candidate_idx"] }}{% endif %}</span>
+      {% else %}
+      <span class="badge badge-warn">Not Selected</span>
+      {% endif %}
+    </div>
+
+    {% if bundle.get("shot_errors", {}).get(shot_id) %}
+    <div class="alert alert-error" style="margin-top:8px;">{{ bundle["shot_errors"][shot_id] }}</div>
+    {% endif %}
+
+    {% if sel and media_url(sel["media_path"]) %}
+    <div style="margin-top:8px;">
+      <div class="muted">Current Selection: <code>{{ sel["media_path"] }}</code></div>
+      <video controls style="max-height:240px;" src="{{ media_url(sel['media_path']) }}"></video>
+    </div>
+    {% endif %}
+
+    {% set cands = bundle.get("candidates", {}).get(shot_id, []) %}
+    {% if cands %}
+    <div class="grid grid-2" style="margin-top:10px;">
+      {% for cand in cands %}
+      <div class="card" style="margin:0;">
+        <div><strong>Candidate #{{ cand["candidate_idx"] }}</strong> (seed={{ cand["seed"] }}, {{ "%.1f"|format(cand["duration_s"]) }}s)</div>
+        {% if media_url(cand["video_path"]) %}
+        <video controls style="max-height:200px; margin-top:6px;" src="{{ media_url(cand['video_path']) }}"></video>
+        {% endif %}
+        <form method="post" action="/runs/{{ run['id'] }}/s4/select" style="margin-top:6px;">
+          <input type="hidden" name="shot_id" value="{{ shot_id }}">
+          <input type="hidden" name="candidate_idx" value="{{ cand['candidate_idx'] }}">
+          <button class="btn" type="submit">Select Candidate #{{ cand["candidate_idx"] }}</button>
+        </form>
+      </div>
+      {% endfor %}
+    </div>
+    {% endif %}
+
+    {% set clip = bundle.get("clips", {}).get(shot_id) %}
+    {% if clip and media_url(clip["preview_path"]) %}
+    <div style="margin-top:8px;">
+      <div class="muted">Clip Preview ({{ clip["source_type"] }}):</div>
+      <video controls style="max-height:200px;" src="{{ media_url(clip['preview_path']) }}"></video>
+    </div>
+    {% endif %}
+
+    <div class="grid grid-2" style="margin-top:10px;">
+      <form method="post" action="/runs/{{ run['id'] }}/s4/upload" enctype="multipart/form-data" class="row-inline">
+        <input type="hidden" name="shot_id" value="{{ shot_id }}">
+        <input type="file" name="file" required>
+        <input type="text" name="note" placeholder="Upload note" style="width:140px;">
+        <button class="btn btn-secondary" type="submit">Upload Replacement</button>
+      </form>
+      <form method="post" action="/runs/{{ run['id'] }}/s4/regen-shot" class="row-inline">
+        <input type="hidden" name="shot_id" value="{{ shot_id }}">
+        <input type="text" name="feedback_text" placeholder="Shot regen feedback" style="width:200px;">
+        <button class="btn btn-warn" type="submit">Regenerate Shot</button>
+      </form>
+    </div>
+  </div>
+  {% endfor %}
+</section>
+{% endif %}
+
+{% if stage.key == "S5" and payloads_by_slot.get("composed_video") %}
+{% set cv = payloads_by_slot["composed_video"] %}
+<section class="card">
+  <h3>S5 · Composed Video Side-by-Side</h3>
+  <div class="grid grid-2">
+    <div>
+      <h4>Preview (Watermarked)</h4>
+      {% if media_url(cv.get("preview_path")) %}
+      <video controls style="max-height:420px;" src="{{ media_url(cv['preview_path']) }}"></video>
+      {% endif %}
+      <div class="muted">{{ cv.get("preview_path") }}</div>
+    </div>
+    <div>
+      <h4>Final (Clean)</h4>
+      {% if media_url(cv.get("final_path")) %}
+      <video controls style="max-height:420px;" src="{{ media_url(cv['final_path']) }}"></video>
+      {% endif %}
+      <div class="muted">{{ cv.get("final_path") }}</div>
+    </div>
+  </div>
+  {% set specs = cv.get("specs") %}
+  {% if specs %}
+  <h4 style="margin-top:16px;">VideoSpecs</h4>
+  <table>
+    <tr>
+      <th>Resolution</th><td>{{ specs["width"] }}x{{ specs["height"] }}</td>
+      <th>FPS</th><td>{{ specs["fps"] }}</td>
+      <th>Duration</th><td>{{ "%.2f"|format(specs["duration_s"]) }} s</td>
+    </tr>
+    <tr>
+      <th>Bitrate</th><td>{{ "%.1f"|format(specs["bitrate_kbps"]) }} kbps</td>
+      <th>Size</th><td>{{ specs["size_bytes"] }} bytes</td>
+      <th>Codecs</th><td>{{ specs["video_codec"] }} / {{ specs.get("audio_codec") or "none" }}</td>
+    </tr>
+  </table>
+  {% endif %}
+</section>
+{% endif %}
+
+{# --- Common Review Controls --- #}
+<section class="card">
+  <h3>Review Actions</h3>
+  <div class="grid grid-2">
+    {% if status == "awaiting_review" %}
+    <form method="post" action="/runs/{{ run['id'] }}/stages/{{ stage.key }}/approve" class="card" style="margin:0;">
+      <strong>Approve Stage {{ stage.key }}</strong>
+      <div class="form-row" style="margin-top:8px;">
+        <label>Note</label>
+        <input type="text" name="note" placeholder="Optional approval note">
+      </div>
+      {% if s6_qc_fail %}
+      <div class="alert alert-warn">
+        <label style="display:flex; gap:6px; align-items:center; margin:0;">
+          <input type="checkbox" name="force" value="true">
+          <span>Confirm force override despite S6 QC FAIL</span>
+        </label>
+      </div>
+      {% endif %}
+      <button class="btn" type="submit">Approve &amp; Advance</button>
+    </form>
+    {% endif %}
+
+    {% if status == "stale" %}
+    <form method="post" action="/runs/{{ run['id'] }}/stages/{{ stage.key }}/confirm-reuse" class="card" style="margin:0;">
+      <strong>Confirm Reuse (Stale Output)</strong>
+      <div class="form-row" style="margin-top:8px;">
+        <label>Note</label>
+        <input type="text" name="note" placeholder="Why current output remains valid">
+      </div>
+      <button class="btn" type="submit">Confirm Reuse &amp; Advance</button>
+    </form>
+    {% endif %}
+
+    {% if status == "awaiting_review" %}
+    <form method="post" action="/runs/{{ run['id'] }}/stages/{{ stage.key }}/regenerate" class="card" style="margin:0;">
+      <strong>Regenerate Stage {{ stage.key }}</strong>
+      <div class="form-row" style="margin-top:8px;">
+        <label>Feedback</label>
+        <input type="text" name="feedback_text" placeholder="Describe what to change" required>
+      </div>
+      <button class="btn btn-warn" type="submit">Regenerate</button>
+    </form>
+    {% endif %}
+
+    {% if status == "awaiting_review" and rollback_targets %}
+    <form method="post" action="/runs/{{ run['id'] }}/stages/{{ stage.key }}/reject" class="card" style="margin:0;">
+      <strong>Reject &amp; Rollback</strong>
+      <div class="form-row" style="margin-top:8px;">
+        <label>Rollback To</label>
+        <select name="rollback_to" required>
+          {% for rt in rollback_targets %}
+          <option value="{{ rt.key }}">{{ rt.key }} - {{ rt.name }}</option>
+          {% endfor %}
+        </select>
+      </div>
+      <div class="form-row">
+        <label>Reason Code</label>
+        <select name="reason_code" required>
+          {% for rc in reason_codes %}
+          <option value="{{ rc }}">{{ rc }}</option>
+          {% endfor %}
+        </select>
+      </div>
+      <div class="form-row">
+        <label>Reason Text</label>
+        <input type="text" name="reason_text" required placeholder="Explanation for rejection">
+      </div>
+      <button class="btn btn-danger" type="submit">Reject &amp; Rollback</button>
+    </form>
+    {% endif %}
+  </div>
+</section>
+
+{# --- Model Calls & Rendered Prompt --- #}
+<section class="card">
+  <h3>Model Calls &amp; Rendered Prompts</h3>
+  {% if not model_calls %}
+  <p class="muted">No model calls recorded for this stage run.</p>
+  {% else %}
+  <table>
+    <thead>
+      <tr>
+        <th>ID</th>
+        <th>Provider / Model</th>
+        <th>Template</th>
+        <th>Cost</th>
+        <th>Duration</th>
+        <th>Cache</th>
+        <th>Prompt / Usage</th>
+      </tr>
+    </thead>
+    <tbody>
+      {% for mc in model_calls %}
+      <tr>
+        <td><code>{{ mc.id }}</code></td>
+        <td>{{ mc.provider }} / <code>{{ mc.model }}</code></td>
+        <td>{{ mc.prompt_template_id or "-" }} {{ mc.prompt_template_version or "" }}</td>
+        <td>{{ "%.4f"|format(mc.cost_cny) }} CNY</td>
+        <td>{{ mc.duration_ms if mc.duration_ms is not none else "-" }} ms</td>
+        <td>{{ "HIT" if mc.cache_hit else "MISS" }}</td>
+        <td>
+          {% if mc.usage %}<div class="muted">Usage: {{ mc.usage }}</div>{% endif %}
+          {% if mc.error %}<div class="muted" style="color:#b91c1c;">Error: {{ mc.error }}</div>{% endif %}
+          {% if mc.prompt_text %}
+          <details>
+            <summary>Rendered Prompt ({{ mc.rendered_prompt_blob[:10] }})</summary>
+            <pre>{{ mc.prompt_text }}</pre>
+          </details>
+          {% endif %}
+        </td>
+      </tr>
+      {% endfor %}
+    </tbody>
+  </table>
+  {% endif %}
+</section>
+
+{# --- Artifacts, Versions, Diff & Raw JSON Edit --- #}
+<section class="card">
+  <h3>Artifacts, Versions &amp; Diff</h3>
+
+  {% if inputs %}
+  <details style="margin-bottom:12px;">
+    <summary><strong>Upstream Inputs ({{ inputs|length }})</strong></summary>
+    {% for inp in inputs %}
+    <div style="margin-top:8px;">
+      <div class="muted">{{ inp.stage_key }} / {{ inp.slot }} (v{{ inp.version }})</div>
+      <pre>{{ to_json(inp.payload) }}</pre>
+    </div>
+    {% endfor %}
+  </details>
+  {% endif %}
+
+  {% if not artifacts %}
+  <p class="muted">No output artifacts yet for {{ stage.key }}.</p>
+  {% else %}
+  {% for art in artifacts %}
+  <div class="card">
+    <div style="display:flex; justify-content:space-between; align-items:center;">
+      <strong>Slot: <code>{{ art.slot }}</code> ({{ art.id }})</strong>
+      <span>Active: <strong>v{{ art.active_version }}</strong> {% if art.is_stale %}<span class="badge status-stale">STALE</span>{% endif %}</span>
+    </div>
+
+    <table style="margin-top:8px;">
+      <thead>
+        <tr><th>Version</th><th>Created By</th><th>Timestamp</th><th>SHA-256</th><th>Action</th></tr>
+      </thead>
+      <tbody>
+        {% for ver in art.versions %}
+        <tr>
+          <td>v{{ ver['version'] }} {% if ver['version'] == art.active_version %}<span class="badge badge-pass">ACTIVE</span>{% endif %}</td>
+          <td>{{ ver['created_by_type'] }}:{{ ver['created_by'] }}</td>
+          <td>{{ ver['created_at'] }}</td>
+          <td><code>{{ ver['sha256'][:12] }}</code></td>
+          <td>
+            {% if ver['version'] != art.active_version %}
+            <form method="post" action="/runs/{{ run['id'] }}/stages/{{ stage.key }}/rollback" style="display:inline;">
+              <input type="hidden" name="slot" value="{{ art.slot }}">
+              <input type="hidden" name="target_version" value="{{ ver['version'] }}">
+              <input type="hidden" name="note" value="Rollback via Web UI">
+              <button class="btn btn-secondary" type="submit">Rollback to v{{ ver['version'] }}</button>
+            </form>
+            {% endif %}
+          </td>
+        </tr>
+        {% endfor %}
+      </tbody>
+    </table>
+
+    <details style="margin-top:10px;" open>
+      <summary>Output JSON (v{{ art.active_version }})</summary>
+      <pre>{{ to_json(art.payload) }}</pre>
+    </details>
+  </div>
+  {% endfor %}
+
+  {% if selected_art %}
+  <div class="card">
+    <h4>Unified Diff ({{ selected_art.slot }})</h4>
+    {% if diff_text %}
+    <pre>{{ diff_text }}</pre>
+    {% else %}
+    <p class="muted">At least 2 versions are required to compare diffs.</p>
+    {% endif %}
+  </div>
+
+  <div class="card">
+    <h4>Fallback Raw JSON Editor (Pydantic Schema Validated)</h4>
+    <form method="post" action="/runs/{{ run['id'] }}/stages/{{ stage.key }}/edit">
+      <div class="form-row">
+        <label for="raw_slot">Artifact Slot</label>
+        <select id="raw_slot" name="slot">
+          {% for art in artifacts %}
+          <option value="{{ art.slot }}" {% if art.slot == selected_art.slot %}selected{% endif %}>{{ art.slot }}</option>
+          {% endfor %}
+        </select>
+      </div>
+      <div class="form-row">
+        <label for="raw_payload">Payload JSON</label>
+        <textarea id="raw_payload" name="payload_json" rows="12">{{ to_json(selected_art.payload) }}</textarea>
+      </div>
+      <div class="form-row">
+        <label for="raw_note">Edit Note</label>
+        <input id="raw_note" type="text" name="note" value="">
+      </div>
+      <button class="btn" type="submit">Save Raw JSON</button>
+    </form>
+  </div>
+  {% endif %}
+  {% endif %}
+</section>
+{% endblock %}

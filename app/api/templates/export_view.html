@@ -1,0 +1,93 @@
+{% extends "base.html" %}
+{% block title %}Export - {{ run['id'] }}{% endblock %}
+
+{% block nav_extra %}
+<a href="/runs/{{ run['id'] }}">Run {{ run['id'] }}</a>
+<a href="/runs/{{ run['id'] }}/qc">QC Report</a>
+{% endblock %}
+
+{% block content %}
+<section class="card">
+  <div style="display:flex; justify-content:space-between; align-items:center; flex-wrap:wrap; gap:10px;">
+    <div>
+      <h2 style="margin:0;">Export Package · Run <code>{{ run['id'] }}</code></h2>
+      <div class="muted">
+        Project: <strong>{{ project['name'] }}</strong> |
+        S7 Status: <span class="badge status-{{ status }}">{{ status }}</span>
+      </div>
+    </div>
+    <a class="btn btn-secondary" href="/runs/{{ run['id'] }}">Back to Pipeline</a>
+  </div>
+</section>
+
+{% if not bundle %}
+<section class="card">
+  <p class="muted">This run has not been exported yet. Approve S6 or run S7 to materialize the export package.</p>
+</section>
+{% else %}
+<div class="grid grid-2">
+  <section class="card">
+    <h3>Final Video</h3>
+    {% set vid_url = media_url(bundle["video_path"]) %}
+    {% if vid_url %}
+    <video controls style="max-height:480px;" src="{{ vid_url }}"></video>
+    <div style="margin-top:10px;">
+      <a class="btn" href="{{ vid_url }}" download>Download final.mp4</a>
+    </div>
+    {% else %}
+    <p class="muted">Final video path: {{ bundle["video_path"] }}</p>
+    {% endif %}
+
+    {% set specs = bundle.get("specs") %}
+    {% if specs %}
+    <table style="margin-top:12px;">
+      <tr><th>Resolution</th><td>{{ specs["width"] }}x{{ specs["height"] }}</td><th>FPS</th><td>{{ specs["fps"] }}</td></tr>
+      <tr><th>Duration</th><td>{{ "%.2f"|format(specs["duration_s"]) }} s</td><th>Size</th><td>{{ specs["size_bytes"] }} bytes</td></tr>
+      <tr><th>Video Codec</th><td>{{ specs["video_codec"] }}</td><th>Audio Codec</th><td>{{ specs.get("audio_codec") or "none" }}</td></tr>
+    </table>
+    {% endif %}
+  </section>
+
+  <section class="card">
+    <h3>Cover Candidates ({{ bundle.get("cover_candidates", [])|length }})</h3>
+    <div class="thumb-grid">
+      {% for cover in bundle.get("cover_candidates", []) %}
+      {% set curl = media_url(cover) %}
+      <div class="thumb-item">
+        {% if curl %}
+        <img src="{{ curl }}" alt="Cover {{ loop.index }}">
+        <div style="margin-top:6px;">
+          <a class="btn btn-secondary" href="{{ curl }}" download style="padding:4px 8px; font-size:0.82rem;">Download Cover {{ loop.index }}</a>
+        </div>
+        {% else %}
+        <div class="muted">{{ cover }}</div>
+        {% endif %}
+      </div>
+      {% endfor %}
+    </div>
+
+    {% if manifest %}
+    <h3 style="margin-top:18px;">Lineage &amp; Compliance Summary</h3>
+    <table>
+      <tr><th>Platform</th><td>{{ manifest["platform"] }}</td><th>AI Label</th><td>{{ manifest["ai_label_declared"] }}</td></tr>
+      <tr><th>Script Version</th><td>v{{ manifest["script_version"] }}</td><th>Storyboard Version</th><td>v{{ manifest["storyboard_version"] }}</td></tr>
+      <tr><th>Total Cost</th><td>{{ "%.4f"|format(manifest.get("total_cost_cny", 0.0)) }} CNY</td><th>Exported At</th><td>{{ manifest["exported_at"] }}</td></tr>
+      <tr><th>Asset Sources</th><td>{{ manifest.get("asset_sources", [])|length }}</td><th>Reviews / Calls</th><td>{{ manifest.get("reviews", [])|length }} / {{ manifest.get("model_calls", [])|length }}</td></tr>
+    </table>
+    {% endif %}
+  </section>
+</div>
+
+{% if manifest_json %}
+<section class="card">
+  <div style="display:flex; justify-content:space-between; align-items:center;">
+    <h3 style="margin:0;">manifest.json</h3>
+    {% if media_url(bundle["manifest_path"]) %}
+    <a class="btn btn-secondary" href="{{ media_url(bundle['manifest_path']) }}" download>Download manifest.json</a>
+    {% endif %}
+  </div>
+  <pre style="margin-top:10px;">{{ manifest_json }}</pre>
+</section>
+{% endif %}
+{% endif %}
+{% endblock %}

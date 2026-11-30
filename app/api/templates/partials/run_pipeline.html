@@ -1,0 +1,86 @@
+<div id="run-pipeline" hx-get="/runs/{{ run['id'] }}/partial" hx-trigger="every 5s" hx-swap="outerHTML">
+  <section class="card">
+    <div style="display:flex; justify-content:space-between; align-items:flex-start; flex-wrap:wrap; gap:12px;">
+      <div>
+        <h2 style="margin:0 0 4px;">Run <code>{{ run['id'] }}</code></h2>
+        <div class="muted">
+          Project: <strong>{{ project['name'] }}</strong> |
+          Status: <span class="badge">{{ run['status'] }}</span> |
+          Auto Advance: <strong>{{ "ON" if run['auto_advance'] else "OFF" }}</strong> |
+          Created: {{ run['created_at'] }}
+          {% if run['variant_of_run_id'] %}
+          | Variant of: <a href="/runs/{{ run['variant_of_run_id'] }}"><code>{{ run['variant_of_run_id'] }}</code></a>
+          {% endif %}
+        </div>
+        {% if variant_runs %}
+        <div class="muted" style="margin-top:4px;">
+          Branched Variant Runs:
+          {% for vr in variant_runs %}
+          <a href="/runs/{{ vr['id'] }}"><code>{{ vr['id'] }}</code> ({{ vr['status'] }})</a>{% if not loop.last %}, {% endif %}
+          {% endfor %}
+        </div>
+        {% endif %}
+      </div>
+      <div class="row-inline">
+        <div class="card" style="margin:0; padding:8px 14px;">
+          <div class="muted">Total Cost</div>
+          <strong>{{ "%.4f"|format(total_cost_cny) }} CNY</strong>
+        </div>
+        <div class="card" style="margin:0; padding:8px 14px;">
+          <div class="muted">Total Duration</div>
+          <strong>{{ "%.2f"|format(total_duration_s) }} s</strong>
+        </div>
+        <a class="btn btn-secondary" href="/runs/{{ run['id'] }}/qc">QC Report</a>
+        <a class="btn" href="/runs/{{ run['id'] }}/export">Export Package</a>
+      </div>
+    </div>
+  </section>
+
+  <section class="stage-grid">
+    {% for st in stages %}
+    <div class="stage-card status-{{ st.status }}">
+      <div style="display:flex; justify-content:space-between; align-items:center;">
+        <strong>{{ st.key }} · {{ st.name }}</strong>
+        <span class="badge status-{{ st.status }}">{{ st.status }}</span>
+      </div>
+      <div class="muted">
+        Attempt: {{ st.attempt if st.attempt > 0 else "-" }} |
+        Version: {% if st.active_version > 0 %}v{{ st.active_version }}{% else %}-{% endif %}
+        {% if st.is_stale %}<span class="badge status-stale">STALE</span>{% endif %}
+      </div>
+      <div class="muted">
+        Cost: {{ "%.4f"|format(st.cost_cny) }} CNY | Duration: {{ "%.2f"|format(st.duration_s) }} s
+      </div>
+      {% if st.error %}
+      <div class="muted" style="color:#b91c1c;">Error: {{ st.error[:120] }}</div>
+      {% endif %}
+      {% if st.stale_impact %}
+      <div class="muted">
+        Downstream impact: {% for item in st.stale_impact %}{{ item.stage_key }}/{{ item.slot }}{% if not loop.last %}, {% endif %}{% endfor %}
+      </div>
+      {% endif %}
+      <div class="row-inline" style="margin-top:4px;">
+        <a class="btn btn-secondary" href="/runs/{{ run['id'] }}/stages/{{ st.key }}">Open {{ st.key }}</a>
+        {% if st.key == "S6" %}
+        <a href="/runs/{{ run['id'] }}/qc">QC UI</a>
+        {% elif st.key == "S7" %}
+        <a href="/runs/{{ run['id'] }}/export">Export UI</a>
+        {% endif %}
+      </div>
+    </div>
+    {% endfor %}
+  </section>
+
+  <section class="card" style="margin-top:16px;">
+    <h3>Rerun From Stage (Cascade Stale Preview)</h3>
+    <form method="post" action="/runs/{{ run['id'] }}/rerun" class="row-inline">
+      <label for="from_stage" style="margin:0;">Start Stage:</label>
+      <select id="from_stage" name="from_stage" style="width:auto;">
+        {% for st in stages %}
+        <option value="{{ st.key }}">{{ st.key }} - {{ st.name }}</option>
+        {% endfor %}
+      </select>
+      <button class="btn btn-warn" type="submit">Rerun From Stage</button>
+    </form>
+  </section>
+</div>

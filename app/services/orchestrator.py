@@ -83,6 +83,7 @@ class PipelineOrchestrator:
         project_id: str,
         brief: dict[str, Any],
         auto_advance: bool = True,
+        defer_advance: bool = False,
     ) -> str:
         self._project_repo.get(project_id)
 
@@ -115,7 +116,7 @@ class PipelineOrchestrator:
                 payload={"auto_advance": auto_advance},
             )
 
-        if auto_advance:
+        if auto_advance and not defer_advance:
             self.advance_run(run_id)
 
         return run_id

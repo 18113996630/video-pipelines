@@ -1,0 +1,178 @@
+{% extends "base.html" %}
+{% block title %}QC Report - {{ run['id'] }}{% endblock %}
+
+{% block nav_extra %}
+<a href="/runs/{{ run['id'] }}">Run {{ run['id'] }}</a>
+<a href="/runs/{{ run['id'] }}/stages/S6">Stage S6</a>
+<a href="/runs/{{ run['id'] }}/export">Export</a>
+{% endblock %}
+
+{% block content %}
+<section class="card">
+  <div style="display:flex; justify-content:space-between; align-items:center; flex-wrap:wrap; gap:10px;">
+    <div>
+      <h2 style="margin:0;">Quality Control Report · Run <code>{{ run['id'] }}</code></h2>
+      <div class="muted">
+        Project: <strong>{{ project['name'] }}</strong> |
+        S6 Status: <span class="badge status-{{ status }}">{{ status }}</span>
+        {% if qc_report %}
+        | Overall: <span class="badge badge-{{ qc_report['overall'] }}">{{ qc_report['overall'] }}</span>
+        (pass={{ qc_report.get('summary', {}).get('pass', 0) }},
+        warn={{ qc_report.get('summary', {}).get('warn', 0) }},
+        fail={{ qc_report.get('summary', {}).get('fail', 0) }})
+        {% endif %}
+      </div>
+    </div>
+    <a class="btn btn-secondary" href="/runs/{{ run['id'] }}">Back to Pipeline</a>
+  </div>
+</section>
+
+{% if not qc_report %}
+<section class="card">
+  <p class="muted">QC report is not available yet for this run.</p>
+</section>
+{% else %}
+<div class="grid grid-2">
+  <section class="card">
+    <h3>Video Preview</h3>
+    {% if video_path and media_url(video_path) %}
+    <video id="qc-video" controls style="max-height:480px;" src="{{ media_url(video_path) }}"></video>
+    {% else %}
+    <p class="muted">Video file is unavailable via /media.</p>
+    {% endif %}
+
+    {% if qc_report.get("extracted_frames") %}
+    <h4 style="margin-top:14px;">Sampled Frames</h4>
+    <div class="thumb-grid">
+      {% for frame in qc_report["extracted_frames"] %}
+      {% set furl = media_url(frame) %}
+      {% if furl %}
+      <div class="thumb-item">
+        <img src="{{ furl }}" alt="Sampled frame">
+        <div class="muted" style="word-break:break-all;">{{ frame.rsplit("/", 1)[-1] }}</div>
+      </div>
+      {% endif %}
+      {% endfor %}
+    </div>
+    {% endif %}
+  </section>
+
+  <section class="card">
+    <h3>QC Checks ({{ qc_report["checks"]|length }})</h3>
+    <table>
+      <thead>
+        <tr>
+          <th>Check</th>
+          <th>Category</th>
+          <th>Status</th>
+          <th>Score</th>
+          <th>Message &amp; Evidence</th>
+        </tr>
+      </thead>
+      <tbody>
+        {% for chk in qc_report["checks"] %}
+        <tr>
+          <td><code>{{ chk["check_id"] }}</code></td>
+          <td>{{ chk["category"] }}</td>
+          <td><span class="badge badge-{{ chk['status'] }}">{{ chk["status"] }}</span></td>
+          <td>{{ "%.2f"|format(chk["score"]) if chk.get("score") is not none else "-" }}</td>
+          <td>
+            <div>{{ chk["message"] }}</div>
+            {% if chk.get("evidence") %}
+            <div style="margin-top:6px;">
+              {% for ev in chk["evidence"] %}
+              <div class="row-inline" style="margin-bottom:4px;">
+                {% if ev.get("t_s") is not none %}
+                <a href="#qc-video" class="btn btn-secondary" data-seek-ts="{{ ev['t_s'] }}" style="padding:2px 8px; font-size:0.8rem;">
+                  @ {{ ev["t_s"] }}s
+                </a>
+                {% endif %}
+                {% if ev.get("frame_path") and media_url(ev["frame_path"]) %}
+                <img src="{{ media_url(ev['frame_path']) }}" alt="Evidence frame" style="height:48px; border-radius:4px;">
+                {% endif %}
+                {% if ev.get("detail") %}
+                <span class="muted">{{ ev["detail"] }}</span>
+                {% endif %}
+              </div>
+              {% endfor %}
+            </div>
+            {% endif %}
+          </td>
+        </tr>
+        {% endfor %}
+      </tbody>
+    </table>
+  </section>
+</div>
+
+{% if status == "awaiting_review" %}
+<section class="card">
+  <h3>QC Decision</h3>
+  <div class="grid grid-2">
+    <form method="post" action="/runs/{{ run['id'] }}/stages/S6/approve" class="card" style="margin:0;">
+      <input type="hidden" name="next" value="/runs/{{ run['id'] }}/qc">
+      <strong>Approve QC</strong>
+      <div class="form-row" style="margin-top:8px;">
+        <label>Note</label>
+        <input type="text" name="note" placeholder="Review note">
+      </div>
+      {% if qc_report["overall"] == "fail" %}
+      <div class="alert alert-warn">
+        <label style="display:flex; gap:6px; align-items:center; margin:0;">
+          <input type="checkbox" name="force" value="true">
+          <span>Force override failed QC checks (required when overall=fail)</span>
+        </label>
+      </div>
+      {% endif %}
+      <button class="btn" type="submit">Approve &amp; Proceed to Export</button>
+    </form>
+
+    <form method="post" action="/runs/{{ run['id'] }}/stages/S6/reject" class="card" style="margin:0;">
+      <input type="hidden" name="next" value="/runs/{{ run['id'] }}">
+      <strong>Reject QC &amp; Rollback</strong>
+      <div class="form-row" style="margin-top:8px;">
+        <label>Rollback To</label>
+        <select name="rollback_to" required>
+          {% for rt in rollback_targets %}
+          <option value="{{ rt.key }}">{{ rt.key }} - {{ rt.name }}</option>
+          {% endfor %}
+        </select>
+      </div>
+      <div class="form-row">
+        <label>Reason Code</label>
+        <select name="reason_code" required>
+          {% for rc in reason_codes %}
+          <option value="{{ rc }}">{{ rc }}</option>
+          {% endfor %}
+        </select>
+      </div>
+      <div class="form-row">
+        <label>Reason Text</label>
+        <input type="text" name="reason_text" required placeholder="Explain what failed QC">
+      </div>
+      <button class="btn btn-danger" type="submit">Reject &amp; Rollback</button>
+    </form>
+  </div>
+</section>
+{% endif %}
+
+<script>
+(function () {
+  document.addEventListener("click", function (ev) {
+    var btn = ev.target.closest("[data-seek-ts]");
+    if (!btn) return;
+    var video = document.getElementById("qc-video");
+    if (!video) return;
+    var ts = parseFloat(btn.getAttribute("data-seek-ts"));
+    if (!isNaN(ts)) {
+      ev.preventDefault();
+      video.currentTime = ts;
+      if (typeof video.play === "function") {
+        video.play().catch(function () {});
+      }
+    }
+  });
+})();
+</script>
+{% endif %}
+{% endblock %}
