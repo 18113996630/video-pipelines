@@ -142,7 +142,12 @@ def load_project_library(settings: Settings, project_name: str | None = None) ->
 
 def safe_redirect_target(target: str | None, fallback: str) -> str:
     """Restrict post-action redirects to local relative paths."""
-    if target and target.startswith("/") and not target.startswith("//"):
+    if (
+        target
+        and target.startswith("/")
+        and not target.startswith(("//", "/\\"))
+        and "\\" not in target
+    ):
         return target
     return fallback
 

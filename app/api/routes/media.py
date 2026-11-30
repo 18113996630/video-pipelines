@@ -1,6 +1,5 @@
 from __future__ import annotations
 
-import mimetypes
 from pathlib import Path, PurePosixPath
 
 from fastapi import APIRouter, HTTPException, Request, Response
@@ -10,10 +9,11 @@ from app.api.deps import get_scope_roots, get_settings
 
 router = APIRouter()
 
-_EXTRA_MIME_TYPES = {
+_SAFE_MEDIA_MIME_TYPES = {
     ".mp4": "video/mp4",
     ".mov": "video/quicktime",
     ".webm": "video/webm",
+    ".mkv": "video/x-matroska",
     ".m4a": "audio/mp4",
     ".wav": "audio/wav",
     ".mp3": "audio/mpeg",
@@ -27,11 +27,7 @@ _EXTRA_MIME_TYPES = {
 
 
 def _guess_media_type(path: Path) -> str:
-    ext = path.suffix.lower()
-    if ext in _EXTRA_MIME_TYPES:
-        return _EXTRA_MIME_TYPES[ext]
-    guessed, _ = mimetypes.guess_type(str(path))
-    return guessed or "application/octet-stream"
+    return _SAFE_MEDIA_MIME_TYPES.get(path.suffix.lower(), "application/octet-stream")
 
 
 def _parse_range_header(range_header: str, file_size: int) -> tuple[int, int] | None:
@@ -125,11 +121,15 @@ def serve_media(scope: str, relpath: str, request: Request) -> Response:
                 "Content-Range": f"bytes {start}-{end}/{file_size}",
                 "Content-Length": str(content_length),
                 "Accept-Ranges": "bytes",
+                "X-Content-Type-Options": "nosniff",
             },
         )
 
     return FileResponse(
         path=target,
         media_type=media_type,
-        headers={"Accept-Ranges": "bytes"},
+        headers={
+            "Accept-Ranges": "bytes",
+            "X-Content-Type-Options": "nosniff",
+        },
     )

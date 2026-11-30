@@ -111,6 +111,7 @@
   <div class="grid grid-2">
     <form method="post" action="/runs/{{ run['id'] }}/stages/S6/approve" class="card" style="margin:0;">
       <input type="hidden" name="next" value="/runs/{{ run['id'] }}/qc">
+      <input type="hidden" name="source" value="qc">
       <strong>Approve QC</strong>
       <div class="form-row" style="margin-top:8px;">
         <label>Note</label>
@@ -129,6 +130,7 @@
 
     <form method="post" action="/runs/{{ run['id'] }}/stages/S6/reject" class="card" style="margin:0;">
       <input type="hidden" name="next" value="/runs/{{ run['id'] }}">
+      <input type="hidden" name="source" value="qc">
       <strong>Reject QC &amp; Rollback</strong>
       <div class="form-row" style="margin-top:8px;">
         <label>Rollback To</label>

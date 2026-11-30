@@ -482,16 +482,18 @@ class ReviewService:
             new_version=new_version,
         )
 
-    def edit_payload(
+    def edit_payloads(
         self,
         stage_run_id: str,
-        slot: str,
-        payload: dict[str, Any],
+        payloads_by_slot: dict[str, dict[str, Any]],
         note: str = "",
     ) -> ReviewResult:
-        """Apply an in-memory JSON payload edit to an artifact slot and cascade stale downstream."""
-        if not isinstance(payload, dict):
-            raise StorageError(f"payload JSON must be a dict, got {type(payload).__name__}")
+        """Atomically edit one or more artifact slots for a stage run and cascade stale once."""
+        if not payloads_by_slot:
+            raise ValueError("payloads_by_slot must not be empty")
+        for slot, payload in payloads_by_slot.items():
+            if not isinstance(payload, dict):
+                raise StorageError(f"payload JSON for slot '{slot}' must be a dict, got {type(payload).__name__}")
 
         illegal_ctx: tuple[str, str, str] | None = None
         try:
@@ -501,43 +503,50 @@ class ReviewService:
                 stage_key = sr["stage_key"]
                 illegal_ctx = (run_id, stage_run_id, sr["trace_id"])
 
-                row = self._get_artifact_by_slot(run_id, stage_key, slot)
-                artifact_id = row["id"]
-                old_version = int(row["active_version"])
-
                 validate_transition(
                     sr["status"],
                     StageStatus.AWAITING_REVIEW,
                     "edit",
                 )
 
-                parent_rows = self._db.query(
-                    "SELECT parent_type, parent_id, parent_version FROM lineage_edge WHERE child_artifact_id = ? AND child_version = ?",
-                    (artifact_id, old_version),
-                )
-                direct_parents = [
-                    ParentRef(
-                        parent_type=p["parent_type"],
-                        parent_id=p["parent_id"],
-                        parent_version=int(p["parent_version"]),
-                    )
-                    for p in parent_rows
-                ]
+                primary_meta: tuple[str, str, int, int] | None = None
+                for slot, payload in payloads_by_slot.items():
+                    row = self._get_artifact_by_slot(run_id, stage_key, slot)
+                    artifact_id = row["id"]
+                    old_version = int(row["active_version"])
 
-                version_ref = self._store.add_json_version(
-                    artifact_id=artifact_id,
-                    payload=payload,
-                    created_by_type="human",
-                    created_by=self._actor,
-                    stage_run_id=stage_run_id,
-                    parents=direct_parents,
-                )
+                    parent_rows = self._db.query(
+                        "SELECT parent_type, parent_id, parent_version FROM lineage_edge WHERE child_artifact_id = ? AND child_version = ?",
+                        (artifact_id, old_version),
+                    )
+                    direct_parents = [
+                        ParentRef(
+                            parent_type=p["parent_type"],
+                            parent_id=p["parent_id"],
+                            parent_version=int(p["parent_version"]),
+                        )
+                        for p in parent_rows
+                    ]
+
+                    version_ref = self._store.add_json_version(
+                        artifact_id=artifact_id,
+                        payload=payload,
+                        created_by_type="human",
+                        created_by=self._actor,
+                        stage_run_id=stage_run_id,
+                        parents=direct_parents,
+                    )
+                    if primary_meta is None:
+                        primary_meta = (slot, artifact_id, old_version, version_ref.version)
+
+                assert primary_meta is not None
+                p_slot, p_art_id, p_old_ver, p_new_ver = primary_meta
                 return self._finalize_stage_edit(
                     sr=sr,
-                    slot=slot,
-                    artifact_id=artifact_id,
-                    old_version=old_version,
-                    new_version=version_ref.version,
+                    slot=p_slot,
+                    artifact_id=p_art_id,
+                    old_version=p_old_ver,
+                    new_version=p_new_ver,
                     action="edit",
                     note=note,
                 )
@@ -545,6 +554,16 @@ class ReviewService:
             if illegal_ctx is not None:
                 self._record_illegal_transition(exc, *illegal_ctx)
             raise
+
+    def edit_payload(
+        self,
+        stage_run_id: str,
+        slot: str,
+        payload: dict[str, Any],
+        note: str = "",
+    ) -> ReviewResult:
+        """Apply an in-memory JSON payload edit to an artifact slot and cascade stale downstream."""
+        return self.edit_payloads(stage_run_id, {slot: payload}, note=note)
 
     def edit(
         self,

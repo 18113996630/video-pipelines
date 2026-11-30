@@ -47,6 +47,11 @@ from app.storage.repositories import ModelCallRepo, ProjectRepo, RunRepo, StageR
 
 router = APIRouter()
 
+_ALLOWED_UPLOAD_EXTENSIONS = frozenset(
+    {".mp4", ".mov", ".webm", ".mkv", ".png", ".jpg", ".jpeg", ".webp"}
+)
+_UPLOAD_CHUNK_BYTES = 1024 * 1024
+
 _SLOT_MODELS: dict[str, type[BaseModel]] = {
     "brief": Brief,
     "creative_angles": CreativeDirections,
@@ -455,7 +460,7 @@ async def create_run(
     duration_target_s: float = Form(30.0),
     platform: str = Form("douyin"),
     tone: str = Form(""),
-    auto_advance: bool = Form(True),
+    auto_advance: bool = Form(False),
 ) -> Response:
     orchestrator = get_orchestrator(request)
     executor = get_executor(request)
@@ -543,14 +548,17 @@ def _render_stage_error(
     stage_key: str,
     exc: Exception,
     next_url: str | None = None,
+    *,
+    source: str | None = None,
+    status_code: int = 422,
 ) -> Response:
-    if next_url and next_url.endswith("/qc"):
+    if source == "qc" or (next_url and next_url.endswith("/qc")):
         from app.api.routes.qc_export import build_qc_context
 
         ctx = build_qc_context(request, run_id, error_message=str(exc))
-        return render_template(request, "qc_report.html", ctx, status_code=422)
+        return render_template(request, "qc_report.html", ctx, status_code=status_code)
     ctx = _build_stage_detail_context(request, run_id, stage_key, error_message=str(exc))
-    return render_template(request, "stage_detail.html", ctx, status_code=422)
+    return render_template(request, "stage_detail.html", ctx, status_code=status_code)
 
 
 @router.post("/runs/{run_id}/stages/{stage_key}/approve")
@@ -561,6 +569,7 @@ def approve_stage(
     note: str = Form(""),
     force: bool = Form(False),
     next: str | None = Form(None),
+    source: str | None = Form(None),
 ) -> Response:
     sr = _require_latest_stage_run(request, run_id, stage_key)
     review = get_review(request)
@@ -571,7 +580,7 @@ def approve_stage(
         if bool(run["auto_advance"]):
             executor.submit_advance(run_id)
     except (PipelineError, ValueError) as exc:
-        return _render_stage_error(request, run_id, stage_key, exc, next_url=next)
+        return _render_stage_error(request, run_id, stage_key, exc, next_url=next, source=source)
 
     target = safe_redirect_target(next, f"/runs/{run_id}/stages/{stage_key}")
     return RedirectResponse(url=target, status_code=303)
@@ -586,6 +595,7 @@ def reject_stage(
     reason_code: str = Form(...),
     reason_text: str = Form(...),
     next: str | None = Form(None),
+    source: str | None = Form(None),
 ) -> Response:
     sr = _require_latest_stage_run(request, run_id, stage_key)
     review = get_review(request)
@@ -601,7 +611,7 @@ def reject_stage(
         if bool(run["auto_advance"]):
             executor.submit_advance(run_id)
     except (PipelineError, ValueError) as exc:
-        return _render_stage_error(request, run_id, stage_key, exc, next_url=next)
+        return _render_stage_error(request, run_id, stage_key, exc, next_url=next, source=source)
 
     target = safe_redirect_target(next, f"/runs/{run_id}")
     return RedirectResponse(url=target, status_code=303)
@@ -842,14 +852,10 @@ async def edit_s2_script(request: Request, run_id: str) -> Response:
             }
         )
 
-        review.edit_payload(
-            sr["id"],
-            slot="script",
-            payload=new_script.model_dump(mode="json"),
-            note=note or "Script edited via Web UI",
-        )
-
-        # Re-run deterministic fact check if S0 brief & library are available
+        # Compute deterministic fact check BEFORE committing so both artifacts write atomically
+        payloads_to_save: dict[str, dict[str, Any]] = {
+            "script": new_script.model_dump(mode="json"),
+        }
         s0_row = db.query_one(
             "SELECT id, active_version FROM artifact WHERE run_id = ? AND stage_key = 'S0' AND slot = 'brief'",
             (run_id,),
@@ -865,12 +871,13 @@ async def edit_s2_script(request: Request, run_id: str) -> Response:
             if lib is not None:
                 brief = Brief.model_validate(store.read_json(s0_row["id"], int(s0_row["active_version"])))
                 report = check_script_facts(new_script, brief, lib.product, lib.compliance)
-                review.edit_payload(
-                    sr["id"],
-                    slot="fact_check_report",
-                    payload=report.model_dump(mode="json"),
-                    note="Re-ran deterministic fact check after script edit",
-                )
+                payloads_to_save["fact_check_report"] = report.model_dump(mode="json")
+
+        review.edit_payloads(
+            sr["id"],
+            payloads_to_save,
+            note=note or "Script edited via Web UI",
+        )
     except (ValidationError, PipelineError, ValueError) as exc:
         return _render_stage_error(request, run_id, "S2", exc)
 
@@ -977,18 +984,45 @@ async def s4_upload_shot(
 ) -> Response:
     _require_latest_stage_run(request, run_id, "S4")
     asset_svc = get_asset_bundle_service(request)
-    suffix = Path(file.filename or "upload.mp4").suffix or ".mp4"
+    settings = get_settings(request)
+    suffix = Path(file.filename or "").suffix.lower()
+    if suffix not in _ALLOWED_UPLOAD_EXTENSIONS:
+        await file.close()
+        allowed = ", ".join(sorted(_ALLOWED_UPLOAD_EXTENSIONS))
+        return _render_stage_error(
+            request,
+            run_id,
+            "S4",
+            ValueError(f"Unsupported file extension {suffix!r}; allowed: {allowed}"),
+            status_code=422,
+        )
+
+    max_bytes = int(settings.output.max_file_mb * 1024 * 1024)
     tmp_path: Path | None = None
     try:
-        content = await file.read()
         fd, raw_tmp = tempfile.mkstemp(suffix=suffix)
         tmp_path = Path(raw_tmp)
+        total_bytes = 0
         with os.fdopen(fd, "wb") as handle:
-            handle.write(content)
+            while True:
+                chunk = await file.read(_UPLOAD_CHUNK_BYTES)
+                if not chunk:
+                    break
+                total_bytes += len(chunk)
+                if total_bytes > max_bytes:
+                    return _render_stage_error(
+                        request,
+                        run_id,
+                        "S4",
+                        ValueError(f"Uploaded file exceeds max size ({settings.output.max_file_mb} MB)"),
+                        status_code=413,
+                    )
+                handle.write(chunk)
         asset_svc.upload_shot(run_id, shot_id.strip(), tmp_path, note=note)
-    except (PipelineError, ValueError) as exc:
+    except (PipelineError, ValueError, OSError) as exc:
         return _render_stage_error(request, run_id, "S4", exc)
     finally:
+        await file.close()
         if tmp_path is not None:
             tmp_path.unlink(missing_ok=True)
     return RedirectResponse(url=f"/runs/{run_id}/stages/S4", status_code=303)

@@ -152,6 +152,7 @@ def test_runs_create_detail_and_htmx_partial(ui_env: tuple[Settings, str, TestCl
             "primary_selling_point_refs": ["sp_quick_capture", "sp_ai_organize"],
             "duration_target_s": "30",
             "platform": "douyin",
+            "auto_advance": "true",
         },
         follow_redirects=False,
     )
@@ -178,6 +179,31 @@ def test_runs_create_detail_and_htmx_partial(ui_env: tuple[Settings, str, TestCl
     assert "CNY" in res_partial.text
 
 
+def test_runs_create_with_unchecked_auto_advance_sets_zero(
+    ui_env: tuple[Settings, str, TestClient],
+) -> None:
+    _, prj_id, client = ui_env
+    res = client.post(
+        "/runs",
+        data={
+            "project_id": prj_id,
+            "goal": "conversion",
+            "audience_ref": "audience_students",
+            "primary_selling_point_refs": ["sp_quick_capture"],
+            "duration_target_s": "30",
+            "platform": "douyin",
+        },
+        follow_redirects=False,
+    )
+    assert res.status_code in (302, 303)
+    run_id = res.headers["location"].rsplit("/", 1)[-1]
+    db: Database = client.app.state.db
+    run_row = RunRepo(db).get(run_id)
+    assert int(run_row["auto_advance"]) == 0
+    s0_sr = StageRunRepo(db).get_latest(run_id, "S0")
+    assert s0_sr is not None and s0_sr["status"] == StageStatus.PENDING.value
+
+
 def test_runs_create_with_queue_executor_enqueues_job(tmp_path: Path) -> None:
     settings = _make_settings(tmp_path)
     # Create app with worker enabled, verify POST /runs enqueues __advance__ job
@@ -194,6 +220,7 @@ def test_runs_create_with_queue_executor_enqueues_job(tmp_path: Path) -> None:
                 "primary_selling_point_refs": ["sp_sync"],
                 "duration_target_s": "30",
                 "platform": "douyin",
+                "auto_advance": "true",
             },
             follow_redirects=False,
         )
@@ -219,6 +246,7 @@ def test_s1_dual_select_creates_variant_run_and_links(ui_env: tuple[Settings, st
             "primary_selling_point_refs": ["sp_quick_capture"],
             "duration_target_s": "30",
             "platform": "douyin",
+            "auto_advance": "true",
         },
         follow_redirects=False,
     )
@@ -262,6 +290,7 @@ def test_s2_script_edit_fact_check_prompt_diff_and_rollback(ui_env: tuple[Settin
             "primary_selling_point_refs": ["sp_quick_capture"],
             "duration_target_s": "30",
             "platform": "douyin",
+            "auto_advance": "true",
         },
         follow_redirects=False,
     )
@@ -309,6 +338,25 @@ def test_s2_script_edit_fact_check_prompt_diff_and_rollback(ui_env: tuple[Settin
     assert "v2" in res_edit.text
     assert "COMPLIANCE_BANNED_WORD" in res_edit.text
     assert "第一品牌" in res_edit.text
+
+    # Single atomic transaction: 1 review row, 1 STAGE_EDITED event, both S2 slots at v2
+    s2_sr = StageRunRepo(db).get_latest(run_id, "S2")
+    assert s2_sr is not None
+    edit_reviews = db.query(
+        "SELECT * FROM review WHERE stage_run_id = ? AND action = 'edit'",
+        (s2_sr["id"],),
+    )
+    assert len(edit_reviews) == 1
+    edit_events = db.query(
+        "SELECT * FROM event WHERE run_id = ? AND stage_run_id = ? AND type = 'stage_edited'",
+        (run_id, s2_sr["id"]),
+    )
+    assert len(edit_events) == 1
+    fc_art = db.query_one(
+        "SELECT active_version FROM artifact WHERE run_id = ? AND stage_key = 'S2' AND slot = 'fact_check_report'",
+        (run_id,),
+    )
+    assert fc_art is not None and int(fc_art["active_version"]) == 2
 
     # Check unified diff viewer renders diff between v1 and v2
     assert "--- v1" in res_edit.text
@@ -452,6 +500,22 @@ def test_s4_select_upload_and_partial_regen(
     assert res_sel.status_code == 200
     b_after_sel = AssetBundle.model_validate(store.read_json(s4_art, int(store.get_artifact(s4_art)["active_version"])))
     assert b_after_sel.selections["shot_1"].candidate_idx == 1
+
+    # Disallowed upload extensions (.svg / .html) are rejected cleanly with 422
+    res_svg = client.post(
+        f"/runs/{run_id}/s4/upload",
+        data={"shot_id": "shot_1", "note": "bad svg"},
+        files={"file": ("evil.svg", b"<svg onload=alert(1)></svg>", "image/svg+xml")},
+    )
+    assert res_svg.status_code == 422
+    assert "unsupported file extension" in res_svg.text.lower()
+
+    res_html = client.post(
+        f"/runs/{run_id}/s4/upload",
+        data={"shot_id": "shot_1", "note": "bad html"},
+        files={"file": ("evil.html", b"<script>alert(1)</script>", "text/html")},
+    )
+    assert res_html.status_code == 422
 
     # Upload replacement video
     res_up = client.post(
@@ -624,11 +688,25 @@ def test_qc_export_and_secure_media_range(ui_env: tuple[Settings, str, TestClien
     # Approving S6 without force is blocked
     res_block = client.post(
         f"/runs/{run_id}/stages/S6/approve",
-        data={"note": "try approve", "next": f"/runs/{run_id}/qc"},
+        data={"note": "try approve", "next": f"/runs/{run_id}/qc", "source": "qc"},
     )
     assert res_block.status_code == 422
     assert "force" in res_block.text.lower()
     assert sr_repo.get(s6_sr)["status"] == StageStatus.AWAITING_REVIEW.value
+
+    # Rejecting S6 with invalid reason stays on QC report page with error banner
+    res_rej_bad = client.post(
+        f"/runs/{run_id}/stages/S6/reject",
+        data={
+            "rollback_to": "S5",
+            "reason_code": "nonexistent_code",
+            "reason_text": "bad",
+            "next": f"/runs/{run_id}",
+            "source": "qc",
+        },
+    )
+    assert res_rej_bad.status_code == 422
+    assert "Quality Control Report" in res_rej_bad.text
 
     # Approving S6 with force succeeds and advances S7 -> export
     res_force = client.post(
@@ -679,6 +757,21 @@ def test_qc_export_and_secure_media_range(ui_env: tuple[Settings, str, TestClien
     assert res_range.status_code == 206
     assert res_range.headers["content-range"] == f"bytes 0-15/{len(video_bytes)}"
     assert res_range.content == video_bytes[:16]
+    assert res_range.headers.get("x-content-type-options") == "nosniff"
+
+    # Media route never serves active browser script/markup MIME types
+    evil_html = export_dir / "snippet.html"
+    evil_html.write_text("<script>alert(1)</script>", encoding="utf-8")
+    res_evil_media = client.get(f"/media/exports/{run_id}/snippet.html")
+    assert res_evil_media.status_code == 200
+    assert res_evil_media.headers["content-type"].startswith("application/octet-stream")
+    assert res_evil_media.headers.get("x-content-type-options") == "nosniff"
+
+    evil_svg = export_dir / "icon.svg"
+    evil_svg.write_text("<svg></svg>", encoding="utf-8")
+    res_svg_media = client.get(f"/media/exports/{run_id}/icon.svg")
+    assert res_svg_media.status_code == 200
+    assert res_svg_media.headers["content-type"].startswith("application/octet-stream")
 
 
 def test_s0_s3_structured_edit_reject_regenerate_and_confirm_reuse(
@@ -694,6 +787,7 @@ def test_s0_s3_structured_edit_reject_regenerate_and_confirm_reuse(
             "primary_selling_point_refs": ["sp_quick_capture"],
             "duration_target_s": "30",
             "platform": "douyin",
+            "auto_advance": "true",
         },
         follow_redirects=False,
     )
@@ -813,3 +907,33 @@ def test_s0_s3_structured_edit_reject_regenerate_and_confirm_reuse(
     assert res_rerun.status_code in (302, 303)
     assert sr_repo.get_latest(run_id, "S1")["attempt"] == 2
     assert sr_repo.get_latest(run_id, "S1")["status"] == StageStatus.AWAITING_REVIEW.value
+
+
+def test_upload_max_size_and_safe_redirect_target(
+    ui_env: tuple[Settings, str, TestClient],
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    from app.api.deps import safe_redirect_target
+
+    assert safe_redirect_target("/runs/123", "/runs") == "/runs/123"
+    assert safe_redirect_target("//evil.com", "/runs") == "/runs"
+    assert safe_redirect_target("/\\evil.com", "/runs") == "/runs"
+    assert safe_redirect_target("https://evil.com", "/runs") == "/runs"
+
+    settings, prj_id, client = ui_env
+    db: Database = client.app.state.db
+    store: ArtifactStore = client.app.state.store
+    run_id = RunRepo(db).create(prj_id, auto_advance=False)
+    s4_sr = StageRunRepo(db).create(run_id, "S4", 1, "tr_s4_size")
+    StageRunRepo(db).update_status(s4_sr, StageStatus.AWAITING_REVIEW.value, finished=True)
+    s4_art = store.create_artifact(run_id, "S4", "asset_bundle", "asset_bundle")
+    store.add_json_version(s4_art, AssetBundle().model_dump(mode="json"), "ai", "mock", stage_run_id=s4_sr)
+
+    monkeypatch.setattr(settings.output, "max_file_mb", 0.0001)
+    res_large = client.post(
+        f"/runs/{run_id}/s4/upload",
+        data={"shot_id": "shot_1", "note": "too big"},
+        files={"file": ("big.mp4", b"0" * 512, "video/mp4")},
+    )
+    assert res_large.status_code == 413
+    assert "exceeds max size" in res_large.text.lower()
