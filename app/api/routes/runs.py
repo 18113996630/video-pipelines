@@ -2,10 +2,7 @@ from __future__ import annotations
 
 import difflib
 import json
-import os
-import tempfile
 from datetime import datetime
-from pathlib import Path
 from typing import Any
 
 from fastapi import APIRouter, File, Form, HTTPException, Query, Request, Response, UploadFile
@@ -13,6 +10,8 @@ from fastapi.responses import RedirectResponse
 from pydantic import BaseModel, ValidationError
 
 from app.api.deps import (
+    S4_ALLOWED_UPLOAD_EXTENSIONS,
+    UploadValidationError,
     get_asset_bundle_service,
     get_blobs,
     get_db,
@@ -25,6 +24,7 @@ from app.api.deps import (
     load_project_library,
     render_template,
     safe_redirect_target,
+    save_upload_to_tempfile,
 )
 from app.core.errors import NotFoundError, PipelineError
 from app.core.state_machine import RejectReasonCode, StageStatus
@@ -46,11 +46,6 @@ from app.stages.registry import StageRegistry
 from app.storage.repositories import ModelCallRepo, ProjectRepo, RunRepo, StageRunRepo
 
 router = APIRouter()
-
-_ALLOWED_UPLOAD_EXTENSIONS = frozenset(
-    {".mp4", ".mov", ".webm", ".mkv", ".png", ".jpg", ".jpeg", ".webp"}
-)
-_UPLOAD_CHUNK_BYTES = 1024 * 1024
 
 _SLOT_MODELS: dict[str, type[BaseModel]] = {
     "brief": Brief,
@@ -985,44 +980,21 @@ async def s4_upload_shot(
     _require_latest_stage_run(request, run_id, "S4")
     asset_svc = get_asset_bundle_service(request)
     settings = get_settings(request)
-    suffix = Path(file.filename or "").suffix.lower()
-    if suffix not in _ALLOWED_UPLOAD_EXTENSIONS:
-        await file.close()
-        allowed = ", ".join(sorted(_ALLOWED_UPLOAD_EXTENSIONS))
-        return _render_stage_error(
-            request,
-            run_id,
-            "S4",
-            ValueError(f"Unsupported file extension {suffix!r}; allowed: {allowed}"),
-            status_code=422,
-        )
-
     max_bytes = int(settings.output.max_file_mb * 1024 * 1024)
-    tmp_path: Path | None = None
+    tmp_path = None
     try:
-        fd, raw_tmp = tempfile.mkstemp(suffix=suffix)
-        tmp_path = Path(raw_tmp)
-        total_bytes = 0
-        with os.fdopen(fd, "wb") as handle:
-            while True:
-                chunk = await file.read(_UPLOAD_CHUNK_BYTES)
-                if not chunk:
-                    break
-                total_bytes += len(chunk)
-                if total_bytes > max_bytes:
-                    return _render_stage_error(
-                        request,
-                        run_id,
-                        "S4",
-                        ValueError(f"Uploaded file exceeds max size ({settings.output.max_file_mb} MB)"),
-                        status_code=413,
-                    )
-                handle.write(chunk)
+        tmp_path = await save_upload_to_tempfile(
+            file,
+            allowed_extensions=S4_ALLOWED_UPLOAD_EXTENSIONS,
+            max_bytes=max_bytes,
+            max_file_mb=settings.output.max_file_mb,
+        )
         asset_svc.upload_shot(run_id, shot_id.strip(), tmp_path, note=note)
+    except UploadValidationError as exc:
+        return _render_stage_error(request, run_id, "S4", exc, status_code=exc.status_code)
     except (PipelineError, ValueError, OSError) as exc:
         return _render_stage_error(request, run_id, "S4", exc)
     finally:
-        await file.close()
         if tmp_path is not None:
             tmp_path.unlink(missing_ok=True)
     return RedirectResponse(url=f"/runs/{run_id}/stages/S4", status_code=303)

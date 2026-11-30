@@ -97,6 +97,44 @@ class LineageService:
         )
         return impacted
 
+    def _apply_stale_to_run_stages(
+        self,
+        *,
+        run_id: str,
+        candidate_keys: list[str],
+        actor: str,
+        event_extra: dict[str, object],
+        sr_repo: StageRunRepo,
+        event_recorder: EventRecorder,
+    ) -> list[str]:
+        stale_stage_keys: list[str] = []
+        for stage_key in sorted(set(candidate_keys), key=lambda k: (self._stage_order(k), k)):
+            latest = sr_repo.get_latest(run_id, stage_key)
+            if latest is None:
+                continue
+            curr_status = latest["status"]
+            if curr_status in (
+                StageStatus.APPROVED.value,
+                StageStatus.AWAITING_REVIEW.value,
+                StageStatus.RUNNING.value,
+            ):
+                validate_transition(curr_status, StageStatus.STALE, "upstream_changed")
+                sr_repo.update_status(latest["id"], StageStatus.STALE.value)
+                event_recorder.record(
+                    EventType.STALE_MARKED,
+                    run_id=run_id,
+                    stage_run_id=latest["id"],
+                    trace_id=latest["trace_id"],
+                    actor=actor,
+                    payload={
+                        **event_extra,
+                        "stage_key": stage_key,
+                        "previous_status": curr_status,
+                    },
+                )
+                stale_stage_keys.append(stage_key)
+        return stale_stage_keys
+
     def cascade_stale(self, run_id: str, source_stage_key: str, actor: str) -> list[str]:
         impacted = self.preview_stale_impact(run_id, source_stage_key)
 
@@ -112,36 +150,81 @@ class LineageService:
             if item.stage_key not in candidate_keys and item.stage_key != source_stage_key:
                 candidate_keys.append(item.stage_key)
 
-        candidate_keys.sort(key=lambda k: (self._stage_order(k), k))
-
         sr_repo = StageRunRepo(self._db)
         event_recorder = EventRecorder(self._db, actor=actor)
-        stale_stage_keys: list[str] = []
 
         with self._db.transaction():
             for item in impacted:
                 self._store.mark_stale(item.artifact_id, stale=True)
 
-            for stage_key in candidate_keys:
-                latest = sr_repo.get_latest(run_id, stage_key)
-                if latest is None:
-                    continue
-                curr_status = latest["status"]
-                if curr_status in (StageStatus.APPROVED.value, StageStatus.AWAITING_REVIEW.value):
-                    validate_transition(curr_status, StageStatus.STALE, "upstream_changed")
-                    sr_repo.update_status(latest["id"], StageStatus.STALE.value)
-                    event_recorder.record(
-                        EventType.STALE_MARKED,
-                        run_id=run_id,
-                        stage_run_id=latest["id"],
-                        trace_id=latest["trace_id"],
-                        actor=actor,
-                        payload={
-                            "source_stage_key": source_stage_key,
-                            "stage_key": stage_key,
-                            "previous_status": curr_status,
-                        },
-                    )
-                    stale_stage_keys.append(stage_key)
+            return self._apply_stale_to_run_stages(
+                run_id=run_id,
+                candidate_keys=candidate_keys,
+                actor=actor,
+                event_extra={"source_stage_key": source_stage_key},
+                sr_repo=sr_repo,
+                event_recorder=event_recorder,
+            )
 
-        return stale_stage_keys
+    def cascade_stale_for_asset(
+        self, asset_id: str, new_version: int, actor: str
+    ) -> list[tuple[str, str]]:
+        """Mark active artifacts & stages stale when a referenced asset receives a newer version."""
+        direct_edges = self._db.query(
+            """SELECT DISTINCT le.child_artifact_id, le.child_version, a.run_id, a.stage_key
+               FROM lineage_edge le
+               JOIN artifact a ON a.id = le.child_artifact_id
+               WHERE le.parent_type = 'asset'
+                 AND le.parent_id = ?
+                 AND le.parent_version < ?
+                 AND a.active_version = le.child_version
+                 AND a.active_version > 0""",
+            (asset_id, new_version),
+        )
+        if not direct_edges:
+            return []
+
+        impacted_artifact_ids: set[str] = set()
+        run_stage_keys: dict[str, set[str]] = {}
+        for edge in direct_edges:
+            child_id = str(edge["child_artifact_id"])
+            child_ver = int(edge["child_version"])
+            run_id = str(edge["run_id"])
+            stage_key = str(edge["stage_key"])
+
+            impacted_artifact_ids.add(child_id)
+            stages_for_run = run_stage_keys.setdefault(run_id, set())
+            stages_for_run.add(stage_key)
+            try:
+                stages_for_run.update(StageRegistry.get_downstream_keys(stage_key))
+            except Exception:
+                pass
+
+            for item in self.trace_downstream_artifacts(child_id, child_ver):
+                impacted_artifact_ids.add(item.artifact_id)
+                stages_for_run.add(item.stage_key)
+
+        sr_repo = StageRunRepo(self._db)
+        event_recorder = EventRecorder(self._db, actor=actor)
+        marked: list[tuple[str, str]] = []
+
+        with self._db.transaction():
+            for art_id in sorted(impacted_artifact_ids):
+                self._store.mark_stale(art_id, stale=True)
+
+            for run_id, keys in sorted(run_stage_keys.items()):
+                stale_keys = self._apply_stale_to_run_stages(
+                    run_id=run_id,
+                    candidate_keys=list(keys),
+                    actor=actor,
+                    event_extra={
+                        "source_asset_id": asset_id,
+                        "new_asset_version": new_version,
+                    },
+                    sr_repo=sr_repo,
+                    event_recorder=event_recorder,
+                )
+                for sk in stale_keys:
+                    marked.append((run_id, sk))
+
+        return marked

@@ -107,3 +107,34 @@ S1 创意方向生成 / S2 分镜脚本编写 / S3 分镜设计，接真实 LLM 
 - `uv run pytest tests/test_e2e_m4_assets_compose.py -k "not real_ffmpeg" tests/test_stage_registry.py tests/test_prompts/test_static_scan.py tests/test_cli_orchestration.py` → **18 passed, 1 deselected**。
 - `uv run pytest -k "not test_mock_media and not test_mock_av and not test_base and not test_smoke and not real_ffmpeg and not test_e2e_orchestration"` → **316 passed, 23 deselected**。
 - 真实 `ffmpeg-full` 端到端测试（`test_e2e_m4_real_ffmpeg_s0_to_s5`、`test_compose_real_ffmpeg_end_to_end`、`test_e2e_orchestration`）需在具备原生 arm64 `ffmpeg-full`（含 `libass`/`freetype`）环境执行验收。
+
+---
+
+## M5 自动质检、导出、指标回填与 Web UI — 已完成（2026-11-30）
+
+交付物：
+
+- **S6~S8 数据契约与审核扩展**（`app/stages/models.py`、`app/core/config.py`、`app/core/events.py`、`app/services/review.py`）：
+  - 新增 `QCEvidence`、`QCCheckResult`、`QCReport`、`ExportVideoBundle`、`ExportManifest`、`MetricEntry`、`MetricsBatch` 与 `QCConfig`。
+  - `ReviewService` 新增 S6 失败强制放行守卫（`force=True` 记录 `QC_FORCE_APPROVED`）、`confirm_reuse`（`stale -> approved`）、`edit_payload`/`edit_payloads` 与 `rollback_version`。
+- **S6 自动质检插件引擎**（`app/qc/`、`app/stages/s6_qc.py`）：
+  - 实现 `QCRegistry`、`QCContext`、均匀抽帧 `extract_sample_frames` 与 6 个质检插件（`specs`、`subtitle_asr`、`subtitle_style`、`frame_ocr`、`visual_vlm`、`compliance`），接入 `s6_qc_runner`。
+- **S7 导出交付与全血缘清单**（`app/services/export.py`、`app/stages/s7_export.py`）：
+  - `ExportService` 校验视频 SHA-256、抽取封面候选帧、基于 SQLite 递归 CTE 构造从 `S7` 穿透至 `S0` 与原始素材的 `lineage_tree`，生成 `final.mp4`、`covers/cover_*.png` 与 `manifest.json`。
+- **S8 指标回填与 Dashboard 聚合**（`app/services/metrics.py`、`app/services/dashboard.py`、`app/services/lineage.py`）：
+  - `MetricsService` 支持单条手工录入与原子 CSV 批量导入（行级/列级全量错误收集、零写入回滚、自动关联 `variables_snapshot` 与 S8 `metrics_data` 产物）。
+  - `DashboardService` 提供四问卡片（最费钱阶段 / 最耗时阶段 / 最常被驳回阶段 / 驳回主因）、阶段成本耗时质量、QC 失败率、Run 汇总与 S8 指标汇总。
+  - `LineageService.cascade_stale_for_asset` 支持素材版本更新后向引用该素材的下游活跃产物与阶段传播 stale。
+- **异步队列调度与 CLI 扩展**（`app/orchestrator/`、`app/cli/main.py`）：
+  - 实现 `Executor` 协议（`SyncExecutor` / `QueueExecutor`）与 `SQLiteWorker`（lease 租约恢复、指数退避重投）。
+  - CLI 新增 `vp export`、`vp metrics ingest` / `import-csv` / `list`、`vp dashboard`、`vp worker`、`vp serve` 与 `vp review approve --force`。
+- **FastAPI + Jinja2 + HTMX 全离线 Web UI**（`app/api/`）：
+  - 全部静态资源本地化（`htmx.min.js` + `style.css`，零外链 CDN）；安全媒体路由 `/media/{scope}/{relpath}` 支持路径遍历防护、`nosniff` 与 HTTP `Range 206`。
+  - 完整路由：`/runs`、`/runs/{id}`（HTMX 5s 局部刷新）、`/runs/{id}/stages/{key}`（Prompt 预览、Diff 对比、S0~S4 专用表单/选片/上传/局部重生成）、`/runs/{id}/qc`（时间点跳转播放器 + 证据帧）、`/runs/{id}/export`、`/metrics`（手工表单 + CSV 校验错误回显）、`/dashboard`（四问卡片与全表聚合）、`/assets`（素材浏览、预览、上传更新与下游 stale 传播）。
+- **端到端闭环验证**（`tests/test_api/test_metrics_dashboard_assets_ui.py`、`tests/test_e2e_m5_full.py`）：
+  - 全离线 Mock（零 API Key）经 Web UI 跑通 `S0 -> S1 -> S2 驳回回退 -> S3 -> S4 -> S5 -> S6 QC 证据截图 -> S7 manifest 全血缘 -> S8 CSV 回填 -> Dashboard 四问非空` 与全部页面 HTTP 200 巡检。
+
+验证（离线非宿主 ffmpeg 套件，本机 `/opt/homebrew/bin/ffmpeg` 为 x86_64 架构）：
+
+- `uv run pytest tests/test_api/ tests/test_e2e_m5_full.py tests/test_prompts/test_static_scan.py -v` → **17 passed**。
+- `uv run pytest -k "not test_mock_media and not test_mock_av and not test_base and not test_smoke and not real_ffmpeg and not test_e2e_orchestration" -q` → **397 passed, 23 deselected**。

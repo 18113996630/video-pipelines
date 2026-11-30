@@ -1,0 +1,167 @@
+{% extends "base.html" %}
+{% block title %}Metrics (S8) - Video Pipelines Studio{% endblock %}
+
+{% block content %}
+<section class="card">
+  <div style="display:flex; justify-content:space-between; align-items:center; flex-wrap:wrap; gap:10px;">
+    <div>
+      <h2 style="margin:0;">S8 效果数据录入与回填</h2>
+      <div class="muted">手工录入或批量上传 CSV，自动关联变量快照（hook / 卖点 / 人群 / 场景）并生成 S8 指标产物版本。</div>
+    </div>
+    <a class="btn btn-secondary" href="/dashboard">查看 Dashboard</a>
+  </div>
+</section>
+
+{% if csv_errors %}
+<section class="card alert alert-error">
+  <strong>CSV 校验失败（零写入，共 {{ csv_errors|length }} 处错误）：</strong>
+  <table style="margin-top:8px;">
+    <thead>
+      <tr>
+        <th>Row</th>
+        <th>Column</th>
+        <th>Error</th>
+      </tr>
+    </thead>
+    <tbody>
+      {% for err in csv_errors %}
+      <tr>
+        <td><code>{{ err.row_number }}</code></td>
+        <td><code>{{ err.column }}</code></td>
+        <td>{{ err.message }}</td>
+      </tr>
+      {% endfor %}
+    </tbody>
+  </table>
+</section>
+{% endif %}
+
+<div class="grid grid-2">
+  <section class="card">
+    <h3>单条手工录入</h3>
+    {% if not runs %}
+    <div class="alert alert-warn">暂无可用 Run，请先创建并执行到 S5/S7 产出视频。</div>
+    {% else %}
+    <form method="post" action="/metrics">
+      <div class="form-row">
+        <label for="run_id">Run</label>
+        <select id="run_id" name="run_id" required>
+          {% for r in runs %}
+          <option value="{{ r.id }}" {% if form_values.get('run_id') == r.id %}selected{% endif %}>
+            {{ r.id }} · {{ r.project_name }} ({{ r.status }}){% if not r.has_video %} [无视频产物]{% endif %}
+          </option>
+          {% endfor %}
+        </select>
+      </div>
+
+      <div class="grid grid-2">
+        <div class="form-row">
+          <label for="platform">Platform</label>
+          <select id="platform" name="platform" required>
+            {% for plat in platforms %}
+            <option value="{{ plat }}" {% if form_values.get('platform') == plat %}selected{% endif %}>{{ plat }}</option>
+            {% endfor %}
+          </select>
+        </div>
+        <div class="form-row">
+          <label for="date">Date (YYYY-MM-DD)</label>
+          <input id="date" type="text" name="date" value="{{ form_values.get('date', today) }}" required placeholder="YYYY-MM-DD">
+        </div>
+      </div>
+
+      <div class="grid grid-3">
+        <div class="form-row">
+          <label for="impressions">Impressions</label>
+          <input id="impressions" type="number" min="0" step="1" name="impressions" value="{{ form_values.get('impressions', '') }}" placeholder="e.g. 12000">
+        </div>
+        <div class="form-row">
+          <label for="conversions">Conversions</label>
+          <input id="conversions" type="number" min="0" step="1" name="conversions" value="{{ form_values.get('conversions', '') }}" placeholder="e.g. 42">
+        </div>
+        <div class="form-row">
+          <label for="spend_cny">Spend (CNY)</label>
+          <input id="spend_cny" type="number" min="0" step="0.01" name="spend_cny" value="{{ form_values.get('spend_cny', '') }}" placeholder="e.g. 188.5">
+        </div>
+      </div>
+
+      <div class="grid grid-3">
+        <div class="form-row">
+          <label for="play_3s_rate">3s Play Rate (0~1)</label>
+          <input id="play_3s_rate" type="number" min="0" max="1" step="0.0001" name="play_3s_rate" value="{{ form_values.get('play_3s_rate', '') }}" placeholder="0.62">
+        </div>
+        <div class="form-row">
+          <label for="completion_rate">Completion Rate (0~1)</label>
+          <input id="completion_rate" type="number" min="0" max="1" step="0.0001" name="completion_rate" value="{{ form_values.get('completion_rate', '') }}" placeholder="0.35">
+        </div>
+        <div class="form-row">
+          <label for="ctr">CTR (0~1)</label>
+          <input id="ctr" type="number" min="0" max="1" step="0.0001" name="ctr" value="{{ form_values.get('ctr', '') }}" placeholder="0.048">
+        </div>
+      </div>
+
+      <button class="btn" type="submit">保存指标记录</button>
+    </form>
+    {% endif %}
+  </section>
+
+  <section class="card">
+    <h3>CSV 批量导入</h3>
+    <p class="muted">
+      必填列：<code>run_id,platform,date</code>；可选列：<code>impressions,play_3s_rate,completion_rate,ctr,conversions,spend_cny,video_artifact_id,video_version</code>。
+      全部行校验通过后才原子入库，任意行出错将回显全部行号与列名且零写入。
+    </p>
+    <form method="post" action="/metrics/csv" enctype="multipart/form-data">
+      <div class="form-row">
+        <label for="csv_file">选择 UTF-8 CSV 文件</label>
+        <input id="csv_file" type="file" name="file" accept=".csv,text/csv" required>
+      </div>
+      <button class="btn" type="submit">校验并导入 CSV</button>
+    </form>
+  </section>
+</div>
+
+<section class="card">
+  <h3>已录入指标记录 ({{ records|length }})</h3>
+  {% if not records %}
+  <p class="muted">暂无指标记录。</p>
+  {% else %}
+  <table>
+    <thead>
+      <tr>
+        <th>Date</th>
+        <th>Run</th>
+        <th>Platform</th>
+        <th>Impressions</th>
+        <th>3s Play</th>
+        <th>Completion</th>
+        <th>CTR</th>
+        <th>Conversions</th>
+        <th>Spend (CNY)</th>
+        <th>Variables Snapshot</th>
+      </tr>
+    </thead>
+    <tbody>
+      {% for rec in records %}
+      <tr>
+        <td>{{ rec.date }}</td>
+        <td><a href="/runs/{{ rec.run_id }}"><code>{{ rec.run_id }}</code></a></td>
+        <td>{{ rec.platform }}</td>
+        <td>{{ rec.impressions if rec.impressions is not none else "-" }}</td>
+        <td>{{ "%.2f%%"|format(rec.play_3s_rate * 100) if rec.play_3s_rate is not none else "-" }}</td>
+        <td>{{ "%.2f%%"|format(rec.completion_rate * 100) if rec.completion_rate is not none else "-" }}</td>
+        <td>{{ "%.2f%%"|format(rec.ctr * 100) if rec.ctr is not none else "-" }}</td>
+        <td>{{ rec.conversions if rec.conversions is not none else "-" }}</td>
+        <td>{{ "%.2f"|format(rec.spend_cny) if rec.spend_cny is not none else "-" }}</td>
+        <td class="muted">
+          {% set vs = rec.variables_snapshot or {} %}
+          hook={{ vs.get('hook_type') or '-' }},
+          aud={{ vs.get('audience_ref') or '-' }},
+          sp={{ (vs.get('selling_point_refs') or [])|join(',') or '-' }}
+        </td>
+      </tr>
+      {% endfor %}
+    </tbody>
+  </table>
+  {% endif %}
+</section>
+{% endblock %}

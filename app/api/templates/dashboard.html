@@ -1,0 +1,287 @@
+{% extends "base.html" %}
+{% block title %}Dashboard - Video Pipelines Studio{% endblock %}
+
+{% block content %}
+<section class="card">
+  <div style="display:flex; justify-content:space-between; align-items:center; flex-wrap:wrap; gap:10px;">
+    <div>
+      <h2 style="margin:0;">质量 · 成本 · 效果 Dashboard</h2>
+      <div class="muted">只读聚合四问核心指标、各阶段成本耗时与一次通过率、QC 失败率分布与 S8 投放汇总。</div>
+    </div>
+    <div class="row-inline">
+      <a class="btn btn-secondary" href="/metrics">录入 S8 指标</a>
+      <a class="btn btn-secondary" href="/runs">返回 Runs</a>
+    </div>
+  </div>
+</section>
+
+<div class="grid grid-2" style="margin-bottom:16px;">
+  <section class="card" style="margin-bottom:0;">
+    <div class="muted">最费钱阶段</div>
+    {% set exp = summary.most_expensive_stage %}
+    {% if exp %}
+    <h3 style="margin:6px 0;"><code>{{ exp.stage_key }}</code> · {{ stage_names.get(exp.stage_key, exp.stage_key) }}</h3>
+    <div>总成本：<strong>{{ "%.4f"|format(exp.total_cost_cny) }} CNY</strong>（调用 {{ exp.call_count }} 次，缓存命中 {{ exp.cache_hits }}）</div>
+    {% else %}
+    <h3 style="margin:6px 0;" class="muted">暂无数据</h3>
+    {% endif %}
+  </section>
+
+  <section class="card" style="margin-bottom:0;">
+    <div class="muted">最耗时阶段</div>
+    {% set slow = summary.slowest_stage %}
+    {% if slow %}
+    <h3 style="margin:6px 0;"><code>{{ slow.stage_key }}</code> · {{ stage_names.get(slow.stage_key, slow.stage_key) }}</h3>
+    <div>平均耗时：<strong>{{ "%.2f"|format(slow.avg_duration_s) }} s</strong>（最大 {{ "%.2f"|format(slow.max_duration_s) }} s，总计 {{ "%.2f"|format(slow.total_duration_s) }} s）</div>
+    {% else %}
+    <h3 style="margin:6px 0;" class="muted">暂无数据</h3>
+    {% endif %}
+  </section>
+
+  <section class="card" style="margin-bottom:0;">
+    <div class="muted">最常被驳回阶段</div>
+    {% set rej_st = summary.most_rejected_stage %}
+    {% if rej_st %}
+    <h3 style="margin:6px 0;"><code>{{ rej_st.stage_key }}</code> · {{ stage_names.get(rej_st.stage_key, rej_st.stage_key) }}</h3>
+    <div>驳回次数：<strong>{{ rej_st.reject_count }}</strong>（驳回率 {{ "%.1f%%"|format(rej_st.reject_rate * 100) }}，一次通过率 {{ "%.1f%%"|format(rej_st.first_pass_rate * 100) }}）</div>
+    {% else %}
+    <h3 style="margin:6px 0;" class="muted">暂无驳回记录</h3>
+    {% endif %}
+  </section>
+
+  <section class="card" style="margin-bottom:0;">
+    <div class="muted">驳回主因</div>
+    {% set top_r = summary.top_rejection_reason %}
+    {% if top_r %}
+    <h3 style="margin:6px 0;"><code>{{ top_r.reason_code }}</code></h3>
+    <div>出现次数：<strong>{{ top_r.count }}</strong></div>
+    {% else %}
+    <h3 style="margin:6px 0;" class="muted">暂无驳回记录</h3>
+    {% endif %}
+  </section>
+</div>
+
+<div class="grid grid-2">
+  <section class="card">
+    <h3>阶段成本分布</h3>
+    {% if not summary.stage_costs %}
+    <p class="muted">暂无模型调用成本数据。</p>
+    {% else %}
+    <table>
+      <thead>
+        <tr>
+          <th>Stage</th>
+          <th>Total Cost (CNY)</th>
+          <th>Calls</th>
+          <th>Cache Hits</th>
+        </tr>
+      </thead>
+      <tbody>
+        {% for row in summary.stage_costs %}
+        <tr>
+          <td><code>{{ row.stage_key }}</code> {{ stage_names.get(row.stage_key, '') }}</td>
+          <td>{{ "%.4f"|format(row.total_cost_cny) }}</td>
+          <td>{{ row.call_count }}</td>
+          <td>{{ row.cache_hits }}</td>
+        </tr>
+        {% endfor %}
+      </tbody>
+    </table>
+    {% endif %}
+  </section>
+
+  <section class="card">
+    <h3>阶段耗时统计</h3>
+    {% if not summary.stage_durations %}
+    <p class="muted">暂无阶段耗时数据。</p>
+    {% else %}
+    <table>
+      <thead>
+        <tr>
+          <th>Stage</th>
+          <th>Runs</th>
+          <th>Avg (s)</th>
+          <th>Max (s)</th>
+          <th>Total (s)</th>
+        </tr>
+      </thead>
+      <tbody>
+        {% for row in summary.stage_durations %}
+        <tr>
+          <td><code>{{ row.stage_key }}</code> {{ stage_names.get(row.stage_key, '') }}</td>
+          <td>{{ row.run_count }}</td>
+          <td>{{ "%.2f"|format(row.avg_duration_s) }}</td>
+          <td>{{ "%.2f"|format(row.max_duration_s) }}</td>
+          <td>{{ "%.2f"|format(row.total_duration_s) }}</td>
+        </tr>
+        {% endfor %}
+      </tbody>
+    </table>
+    {% endif %}
+  </section>
+</div>
+
+<div class="grid grid-2">
+  <section class="card">
+    <h3>阶段质量（一次通过率与驳回率）</h3>
+    {% if not summary.stage_quality %}
+    <p class="muted">暂无阶段质量数据。</p>
+    {% else %}
+    <table>
+      <thead>
+        <tr>
+          <th>Stage</th>
+          <th>Reached</th>
+          <th>Attempts</th>
+          <th>First Pass</th>
+          <th>Rejects</th>
+          <th>Reruns</th>
+        </tr>
+      </thead>
+      <tbody>
+        {% for row in summary.stage_quality %}
+        <tr>
+          <td><code>{{ row.stage_key }}</code></td>
+          <td>{{ row.runs_reached }}</td>
+          <td>{{ row.total_attempts }}</td>
+          <td>{{ row.first_pass_count }} ({{ "%.1f%%"|format(row.first_pass_rate * 100) }})</td>
+          <td>{{ row.reject_count }} ({{ "%.1f%%"|format(row.reject_rate * 100) }})</td>
+          <td>{{ row.rerun_count }}</td>
+        </tr>
+        {% endfor %}
+      </tbody>
+    </table>
+    {% endif %}
+  </section>
+
+  <section class="card">
+    <h3>驳回原因分布</h3>
+    {% if not summary.rejection_reasons %}
+    <p class="muted">暂无驳回原因统计。</p>
+    {% else %}
+    <table>
+      <thead>
+        <tr>
+          <th>Reason Code</th>
+          <th>Count</th>
+        </tr>
+      </thead>
+      <tbody>
+        {% for row in summary.rejection_reasons %}
+        <tr>
+          <td><code>{{ row.reason_code }}</code></td>
+          <td>{{ row.count }}</td>
+        </tr>
+        {% endfor %}
+      </tbody>
+    </table>
+    {% endif %}
+  </section>
+</div>
+
+<section class="card">
+  <h3>QC 检查项失败率分布</h3>
+  {% if not summary.qc_checks %}
+  <p class="muted">暂无 S6 QC 报告数据。</p>
+  {% else %}
+  <table>
+    <thead>
+      <tr>
+        <th>Check ID</th>
+        <th>Category</th>
+        <th>Pass</th>
+        <th>Warn</th>
+        <th>Fail</th>
+        <th>Total</th>
+        <th>Fail Rate</th>
+      </tr>
+    </thead>
+    <tbody>
+      {% for chk in summary.qc_checks %}
+      <tr>
+        <td><code>{{ chk.check_id }}</code></td>
+        <td>{{ chk.category }}</td>
+        <td>{{ chk.pass_count }}</td>
+        <td>{{ chk.warn_count }}</td>
+        <td>{{ chk.fail_count }}</td>
+        <td>{{ chk.total }}</td>
+        <td>{{ "%.1f%%"|format(chk.fail_rate * 100) }}</td>
+      </tr>
+      {% endfor %}
+    </tbody>
+  </table>
+  {% endif %}
+</section>
+
+<section class="card">
+  <h3>Run 成本与耗时汇总 ({{ summary.runs|length }})</h3>
+  {% if not summary.runs %}
+  <p class="muted">暂无 Run 记录。</p>
+  {% else %}
+  <table>
+    <thead>
+      <tr>
+        <th>Run ID</th>
+        <th>Project</th>
+        <th>Status</th>
+        <th>Cost (CNY)</th>
+        <th>Duration (s)</th>
+        <th>Exported</th>
+        <th>Created At</th>
+      </tr>
+    </thead>
+    <tbody>
+      {% for r in summary.runs %}
+      <tr>
+        <td><a href="/runs/{{ r.run_id }}"><code>{{ r.run_id }}</code></a></td>
+        <td>{{ r.project_name }}</td>
+        <td><span class="badge">{{ r.status }}</span></td>
+        <td>{{ "%.4f"|format(r.total_cost_cny) }}</td>
+        <td>{{ "%.2f"|format(r.total_duration_s) }}</td>
+        <td>{{ "是" if r.exported else "否" }}</td>
+        <td class="muted">{{ r.created_at }}</td>
+      </tr>
+      {% endfor %}
+    </tbody>
+  </table>
+  {% endif %}
+</section>
+
+<section class="card">
+  <h3>S8 投放效果汇总 ({{ summary.metrics_summary|length }})</h3>
+  {% if not summary.metrics_summary %}
+  <p class="muted">暂无 S8 投放效果记录。</p>
+  {% else %}
+  <table>
+    <thead>
+      <tr>
+        <th>Run ID</th>
+        <th>Platform</th>
+        <th>Records</th>
+        <th>Impressions</th>
+        <th>Conversions</th>
+        <th>Spend (CNY)</th>
+        <th>Avg 3s Play</th>
+        <th>Avg Completion</th>
+        <th>Avg CTR</th>
+      </tr>
+    </thead>
+    <tbody>
+      {% for m in summary.metrics_summary %}
+      <tr>
+        <td><a href="/runs/{{ m.run_id }}"><code>{{ m.run_id }}</code></a></td>
+        <td>{{ m.platform }}</td>
+        <td>{{ m.record_count }}</td>
+        <td>{{ m.impressions }}</td>
+        <td>{{ m.conversions }}</td>
+        <td>{{ "%.2f"|format(m.spend_cny) }}</td>
+        <td>{{ "%.2f%%"|format(m.avg_play_3s_rate * 100) if m.avg_play_3s_rate is not none else "-" }}</td>
+        <td>{{ "%.2f%%"|format(m.avg_completion_rate * 100) if m.avg_completion_rate is not none else "-" }}</td>
+        <td>{{ "%.2f%%"|format(m.avg_ctr * 100) if m.avg_ctr is not none else "-" }}</td>
+      </tr>
+      {% endfor %}
+    </tbody>
+  </table>
+  {% endif %}
+</section>
+{% endblock %}

@@ -1,0 +1,204 @@
+{% extends "base.html" %}
+{% block title %}Assets - Video Pipelines Studio{% endblock %}
+
+{% block content %}
+<section class="card">
+  <div style="display:flex; justify-content:space-between; align-items:center; flex-wrap:wrap; gap:10px;">
+    <div>
+      <h2 style="margin:0;">事实源素材库浏览与上传</h2>
+      <div class="muted">
+        当前产品目录：<code>{{ selected_product or '-' }}</code>
+        {% if db_project %} | DB Project: <code>{{ db_project['id'] }}</code> ({{ db_project['name'] }}){% endif %}
+      </div>
+    </div>
+    {% if product_dirs %}
+    <form method="get" action="/assets" class="row-inline">
+      <label for="project_select" style="margin:0;">切换产品</label>
+      <select id="project_select" name="project" style="width:auto;" onchange="this.form.submit()">
+        {% for pdir in product_dirs %}
+        <option value="{{ pdir.name }}" {% if pdir.name == selected_product %}selected{% endif %}>{{ pdir.name }}</option>
+        {% endfor %}
+      </select>
+      <noscript><button class="btn btn-secondary" type="submit">切换</button></noscript>
+    </form>
+    {% endif %}
+  </div>
+</section>
+
+{% if issues %}
+<section class="card">
+  <h3 style="margin-top:0;">素材库校验提示 ({{ issues|length }})</h3>
+  {% for issue in issues %}
+  <div class="alert {% if issue.severity == 'error' %}alert-error{% else %}alert-warn{% endif %}" style="margin-bottom:6px;">
+    <strong>[{{ issue.severity|upper }}]</strong> <code>{{ issue.code }}</code> @ <code>{{ issue.location }}</code>: {{ issue.message }}
+  </div>
+  {% endfor %}
+</section>
+{% endif %}
+
+{% if not library %}
+<section class="card">
+  <p class="muted">未找到可用产品素材库目录。</p>
+</section>
+{% else %}
+<div class="grid grid-2">
+  <section class="card">
+    <h3>上传或更新媒体素材</h3>
+    <form method="post" action="/assets/upload" enctype="multipart/form-data">
+      <input type="hidden" name="project" value="{{ selected_product }}">
+      <div class="grid grid-2">
+        <div class="form-row">
+          <label for="asset_id">Asset ID (唯一标识，更新已有 ID 将递增版本并标脏下游)</label>
+          <input id="asset_id" type="text" name="id" required pattern="[A-Za-z0-9_-]+" placeholder="e.g. rec_quick_capture">
+        </div>
+        <div class="form-row">
+          <label for="asset_kind">Kind (MediaKind)</label>
+          <select id="asset_kind" name="kind" required>
+            {% for mk in media_kinds %}
+            <option value="{{ mk }}">{{ mk }}</option>
+            {% endfor %}
+          </select>
+        </div>
+      </div>
+
+      <div class="grid grid-2">
+        <div class="form-row">
+          <label for="license_status">License Status</label>
+          <select id="license_status" name="license_status" required>
+            {% for ls in license_statuses %}
+            <option value="{{ ls }}">{{ ls }}</option>
+            {% endfor %}
+          </select>
+        </div>
+        <div class="form-row">
+          <label for="tags">Tags (逗号分隔)</label>
+          <input id="tags" type="text" name="tags" placeholder="e.g. 快速记录, 实拍">
+        </div>
+      </div>
+
+      <div class="form-row">
+        <label for="authorization_note">Authorization Note</label>
+        <input id="authorization_note" type="text" name="authorization_note" placeholder="授权或来源说明">
+      </div>
+
+      <div class="form-row">
+        <label for="asset_file">Media File (.mp4/.mov/.webm/.mkv/.png/.jpg/.jpeg/.webp/.wav/.mp3/.m4a)</label>
+        <input id="asset_file" type="file" name="file" required>
+      </div>
+
+      <button class="btn" type="submit">上传并导入素材库</button>
+    </form>
+  </section>
+
+  <section class="card">
+    <h3>产品档案 (Product) &amp; 品牌规范 (Brand)</h3>
+    <table>
+      <tr><th>产品名</th><td><strong>{{ library.product.name }}</strong></td></tr>
+      <tr><th>Tagline</th><td>{{ library.product.tagline }}</td></tr>
+      <tr><th>目标受众</th><td>{{ library.product.audience_desc }}</td></tr>
+      <tr><th>Logo Asset Ref</th><td><code>{{ library.brand.logo_asset_ref }}</code></td></tr>
+      <tr><th>主色 / 辅色</th><td><code>{{ library.brand.primary_color }}</code> / {{ library.brand.secondary_colors|join(', ') }}</td></tr>
+      <tr><th>字体 / 字号</th><td>{{ library.brand.font_family }} ({{ library.brand.subtitle_style.size }}px)</td></tr>
+    </table>
+    <h4 style="margin-bottom:6px;">卖点清单 ({{ library.product.selling_points|length }})</h4>
+    <ul>
+      {% for sp in library.product.selling_points %}
+      <li>
+        <code>{{ sp.id }}</code> — {{ sp.description }}
+        <span class="muted">（证据: {{ sp.evidence }} / {{ sp.evidence_source }}{% if not sp.claimable %} / <strong>不可宣称</strong>{% endif %}）</span>
+      </li>
+      {% endfor %}
+    </ul>
+  </section>
+</div>
+
+<section class="card">
+  <h3>媒体素材 ({{ media_items|length }})</h3>
+  {% if not media_items %}
+  <p class="muted">暂无媒体素材。</p>
+  {% else %}
+  <div class="grid grid-3">
+    {% for entry in media_items %}
+    {% set m = entry.item %}
+    <div class="card" style="margin:0;">
+      <div style="display:flex; justify-content:space-between; align-items:center; gap:6px;">
+        <strong><code>{{ m.id }}</code></strong>
+        <span class="badge">{{ m.kind }}</span>
+      </div>
+      <div class="muted" style="margin:4px 0;">
+        file: <code>{{ m.file_ref }}</code>
+        {% if entry.version %} | DB v{{ entry.version }}{% endif %}
+        | license: <strong>{{ m.license_status }}</strong>
+      </div>
+      {% if m.tags %}
+      <div class="muted">tags: {{ m.tags|join(', ') }}</div>
+      {% endif %}
+      {% if m.authorization_note %}
+      <div class="muted">note: {{ m.authorization_note }}</div>
+      {% endif %}
+      <div style="margin-top:8px;">
+        {% if entry.url and entry.exists %}
+          {% if m.kind in ('image', 'screenshot', 'frame_overlay') %}
+          <img src="{{ entry.url }}" alt="{{ m.id }}" style="max-width:100%; max-height:200px; border-radius:4px;">
+          {% elif m.kind == 'recording' %}
+          <video controls src="{{ entry.url }}" style="max-height:200px; width:100%;"></video>
+          {% elif m.kind in ('audio_bgm', 'audio_sfx') %}
+          <audio controls src="{{ entry.url }}" style="width:100%;"></audio>
+          {% endif %}
+        {% else %}
+          <span class="muted">文件不存在或不可预览</span>
+        {% endif %}
+      </div>
+    </div>
+    {% endfor %}
+  </div>
+  {% endif %}
+</section>
+
+<div class="grid grid-3">
+  <section class="card">
+    <h3>用户评价 ({{ library.reviews|length }})</h3>
+    {% for rev in library.reviews %}
+    <div style="border-bottom:1px solid var(--border); padding:8px 0;">
+      <div><code>{{ rev.id }}</code> · {{ rev.author_alias }} <span class="badge">{{ rev.authorization_status }}</span></div>
+      <div>{{ rev.text }}</div>
+      <div class="muted">source: {{ rev.source }}{% if rev.rating %} | rating: {{ rev.rating }}/5{% endif %}</div>
+    </div>
+    {% endfor %}
+  </section>
+
+  <section class="card">
+    <h3>受众与场景 ({{ library.audiences|length }})</h3>
+    {% for aud in library.audiences %}
+    <div style="border-bottom:1px solid var(--border); padding:8px 0;">
+      <div><strong><code>{{ aud.id }}</code></strong> — {{ aud.persona }}</div>
+      <div class="muted">痛点：{{ aud.pains|join('；') }}</div>
+      <ul style="margin:4px 0 0 18px; padding:0;">
+        {% for sc in aud.scenes %}
+        <li><code>{{ sc.id }}</code>: {{ sc.desc }}</li>
+        {% endfor %}
+      </ul>
+    </div>
+    {% endfor %}
+  </section>
+
+  <section class="card">
+    <h3>合规规则 (Compliance)</h3>
+    <div><strong>禁用词：</strong>{{ library.compliance.banned_words|join('、') or '无' }}</div>
+    <div style="margin-top:6px;"><strong>夸大词：</strong>{{ library.compliance.exaggeration_words|join('、') or '无' }}</div>
+    <div style="margin-top:6px;"><strong>类目规则：</strong></div>
+    <ul>
+      {% for rule in library.compliance.category_rules %}
+      <li>{{ rule }}</li>
+      {% endfor %}
+    </ul>
+    <div><strong>平台 Profile：</strong></div>
+    <ul>
+      {% for pname, prof in library.compliance.platform_profiles.items() %}
+      <li><code>{{ pname }}</code>: {{ prof.aspect_ratio }}, {{ prof.min_duration_s }}~{{ prof.max_duration_s }}s, max {{ prof.max_file_mb }}MB, ai_label_meta={{ prof.ai_label_metadata }}</li>
+      {% endfor %}
+    </ul>
+  </section>
+</div>
+{% endif %}
+{% endblock %}

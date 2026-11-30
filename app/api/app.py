@@ -7,7 +7,7 @@ from fastapi import FastAPI
 from fastapi.staticfiles import StaticFiles
 
 from app.api.deps import STATIC_DIR
-from app.api.routes import media, qc_export, runs
+from app.api.routes import assets, media, metrics_dash, qc_export, runs
 from app.core.config import Settings, load_settings
 from app.orchestrator.executor import QueueExecutor, SyncExecutor
 from app.orchestrator.worker import SQLiteWorker
@@ -88,4 +88,6 @@ def create_app(settings: Settings | None = None, *, enable_worker: bool = True) 
     fastapi_app.include_router(media.router)
     fastapi_app.include_router(runs.router)
     fastapi_app.include_router(qc_export.router)
+    fastapi_app.include_router(metrics_dash.router)
+    fastapi_app.include_router(assets.router)
     return fastapi_app

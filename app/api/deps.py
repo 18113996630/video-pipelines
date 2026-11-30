@@ -1,10 +1,12 @@
 from __future__ import annotations
 
 import json
+import os
+import tempfile
 from pathlib import Path
 from typing import Any
 
-from fastapi import Request
+from fastapi import Request, UploadFile
 from fastapi.responses import HTMLResponse
 from fastapi.templating import Jinja2Templates
 
@@ -26,7 +28,71 @@ API_DIR = Path(__file__).resolve().parent
 STATIC_DIR = API_DIR / "static"
 TEMPLATES_DIR = API_DIR / "templates"
 
+MEDIA_VIDEO_EXTENSIONS = frozenset({".mp4", ".mov", ".webm", ".mkv"})
+MEDIA_IMAGE_EXTENSIONS = frozenset({".png", ".jpg", ".jpeg", ".webp"})
+MEDIA_AUDIO_EXTENSIONS = frozenset({".wav", ".mp3", ".m4a"})
+S4_ALLOWED_UPLOAD_EXTENSIONS = MEDIA_VIDEO_EXTENSIONS | MEDIA_IMAGE_EXTENSIONS
+ALLOWED_MEDIA_UPLOAD_EXTENSIONS = (
+    MEDIA_VIDEO_EXTENSIONS | MEDIA_IMAGE_EXTENSIONS | MEDIA_AUDIO_EXTENSIONS
+)
+UPLOAD_CHUNK_BYTES = 1024 * 1024
+
 templates = Jinja2Templates(directory=str(TEMPLATES_DIR))
+
+
+class UploadValidationError(ValueError):
+    """Raised when an uploaded file fails extension allowlist or size bounds."""
+
+    def __init__(self, message: str, *, status_code: int = 422) -> None:
+        super().__init__(message)
+        self.status_code = status_code
+
+
+async def save_upload_to_tempfile(
+    file: UploadFile,
+    *,
+    allowed_extensions: frozenset[str],
+    max_bytes: int,
+    max_file_mb: float | None = None,
+    chunk_bytes: int = UPLOAD_CHUNK_BYTES,
+) -> Path:
+    """Validate extension, stream uploaded bytes into a bounded temp file, and return its path."""
+    suffix = Path(file.filename or "").suffix.lower()
+    if suffix not in allowed_extensions:
+        await file.close()
+        allowed = ", ".join(sorted(allowed_extensions))
+        raise UploadValidationError(
+            f"Unsupported file extension {suffix!r}; allowed: {allowed}",
+            status_code=422,
+        )
+
+    tmp_path: Path | None = None
+    try:
+        fd, raw_tmp = tempfile.mkstemp(suffix=suffix)
+        tmp_path = Path(raw_tmp)
+        total_bytes = 0
+        with os.fdopen(fd, "wb") as handle:
+            while True:
+                chunk = await file.read(chunk_bytes)
+                if not chunk:
+                    break
+                total_bytes += len(chunk)
+                if total_bytes > max_bytes:
+                    limit_label = (
+                        f"{max_file_mb} MB" if max_file_mb is not None else f"{max_bytes} bytes"
+                    )
+                    raise UploadValidationError(
+                        f"Uploaded file exceeds max size ({limit_label})",
+                        status_code=413,
+                    )
+                handle.write(chunk)
+        return tmp_path
+    except Exception:
+        if tmp_path is not None:
+            tmp_path.unlink(missing_ok=True)
+        raise
+    finally:
+        await file.close()
 
 
 def get_settings(request: Request) -> Settings:
@@ -114,6 +180,41 @@ def build_media_url(settings: Settings, path_str: str | None) -> str:
     return ""
 
 
+def list_product_dirs(settings: Settings) -> list[Path]:
+    """List available product asset directories containing profile.yaml."""
+    assets_dir = Path(settings.paths.assets_dir)
+    if not assets_dir.exists():
+        return []
+    dirs: list[Path] = []
+    for base in (assets_dir, assets_dir / "products"):
+        if not base.exists():
+            continue
+        for child in sorted(base.iterdir()):
+            if child.is_dir() and (child / "profile.yaml").exists() and child not in dirs:
+                dirs.append(child)
+    return dirs
+
+
+def resolve_project_dir(settings: Settings, project_name: str | None = None) -> Path | None:
+    """Resolve the product asset directory for a project name or first available product."""
+    assets_dir = Path(settings.paths.assets_dir)
+    candidates: list[Path] = []
+    if project_name:
+        candidates.extend(
+            [
+                assets_dir / project_name.lower(),
+                assets_dir / project_name,
+                assets_dir / "products" / project_name.lower(),
+                assets_dir / "products" / project_name,
+            ]
+        )
+    candidates.extend(list_product_dirs(settings))
+    for candidate in candidates:
+        if candidate.exists() and (candidate / "profile.yaml").exists():
+            return candidate
+    return None
+
+
 def load_project_library(settings: Settings, project_name: str | None = None) -> AssetLibrary | None:
     """Locate and load an AssetLibrary for a project name or first available product folder."""
     assets_dir = Path(settings.paths.assets_dir)
@@ -127,10 +228,7 @@ def load_project_library(settings: Settings, project_name: str | None = None) ->
                 assets_dir / "products" / project_name,
             ]
         )
-    if assets_dir.exists():
-        for child in sorted(assets_dir.iterdir()):
-            if child.is_dir() and (child / "profile.yaml").exists():
-                candidates.append(child)
+    candidates.extend(list_product_dirs(settings))
     for candidate in candidates:
         if candidate.exists() and (candidate / "profile.yaml").exists():
             try:
