@@ -1,0 +1,103 @@
+{
+  "description": "Full provenance, compliance, and cost manifest written alongside an exported video.",
+  "properties": {
+    "ai_label_declared": {
+      "default": true,
+      "title": "Ai Label Declared",
+      "type": "boolean"
+    },
+    "asset_sources": {
+      "items": {
+        "additionalProperties": true,
+        "type": "object"
+      },
+      "title": "Asset Sources",
+      "type": "array"
+    },
+    "cover_candidates": {
+      "items": {
+        "type": "string"
+      },
+      "title": "Cover Candidates",
+      "type": "array"
+    },
+    "exported_at": {
+      "title": "Exported At",
+      "type": "string"
+    },
+    "lineage_tree": {
+      "additionalProperties": true,
+      "title": "Lineage Tree",
+      "type": "object"
+    },
+    "model_calls": {
+      "items": {
+        "additionalProperties": true,
+        "type": "object"
+      },
+      "title": "Model Calls",
+      "type": "array"
+    },
+    "platform": {
+      "title": "Platform",
+      "type": "string"
+    },
+    "project_id": {
+      "title": "Project Id",
+      "type": "string"
+    },
+    "project_name": {
+      "title": "Project Name",
+      "type": "string"
+    },
+    "reviews": {
+      "items": {
+        "additionalProperties": true,
+        "type": "object"
+      },
+      "title": "Reviews",
+      "type": "array"
+    },
+    "run_id": {
+      "title": "Run Id",
+      "type": "string"
+    },
+    "script_version": {
+      "minimum": 1,
+      "title": "Script Version",
+      "type": "integer"
+    },
+    "storyboard_version": {
+      "minimum": 1,
+      "title": "Storyboard Version",
+      "type": "integer"
+    },
+    "total_cost_cny": {
+      "default": 0.0,
+      "minimum": 0.0,
+      "title": "Total Cost Cny",
+      "type": "number"
+    },
+    "video_blob_sha": {
+      "title": "Video Blob Sha",
+      "type": "string"
+    },
+    "video_path": {
+      "title": "Video Path",
+      "type": "string"
+    }
+  },
+  "required": [
+    "run_id",
+    "project_id",
+    "project_name",
+    "exported_at",
+    "platform",
+    "video_path",
+    "video_blob_sha",
+    "script_version",
+    "storyboard_version"
+  ],
+  "title": "ExportManifest",
+  "type": "object"
+}

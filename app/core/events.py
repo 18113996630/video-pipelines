@@ -29,6 +29,10 @@ class EventType:
     SHOT_SELECTED = "shot_selected"
     SUBJOB_FAILED = "subjob_failed"
     COMPOSE_EXECUTED = "compose_executed"
+    QC_EXECUTED = "qc_executed"
+    QC_FORCE_APPROVED = "qc_force_approved"
+    JOB_ENQUEUED = "job_enqueued"
+    JOB_RECOVERED = "job_recovered"
     RUN_CREATED = "run_created"
     RUN_COMPLETED = "run_completed"
 

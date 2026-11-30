@@ -238,3 +238,21 @@ def test_resolve_ffprobe_missing_raises_config_error(tmp_path: Path, monkeypatch
     monkeypatch.setattr("app.core.ffmpeg.FULL_BIN_DIR", tmp_path / "missing-ffmpeg-full")
     with pytest.raises(ConfigError, match="ffprobe not found"):
         resolve_ffprobe()
+
+
+def test_load_settings_repo_config_m5_sections() -> None:
+    repo_config = Path(__file__).resolve().parent.parent / "config.toml"
+    settings = load_settings(repo_config)
+    assert settings.qc.sample_frame_count == 5
+    assert settings.qc.vlm_fail_score == 0.6
+    assert settings.qc.vlm_warn_score == 0.8
+    assert settings.qc.asr_fail_similarity == 0.5
+    assert settings.qc.asr_warn_similarity == 0.85
+    assert settings.qc.max_subtitle_lines == 2
+    assert settings.qc.cover_fractions == [0.1, 0.5, 0.85]
+    assert settings.qc.worker_poll_interval_s == 1.0
+    assert settings.qc.lease_ttl_s == 300
+    assert EventType.QC_EXECUTED == "qc_executed"
+    assert EventType.QC_FORCE_APPROVED == "qc_force_approved"
+    assert EventType.JOB_ENQUEUED == "job_enqueued"
+    assert EventType.JOB_RECOVERED == "job_recovered"

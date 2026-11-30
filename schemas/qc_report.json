@@ -1,0 +1,150 @@
+{
+  "$defs": {
+    "QCCheckResult": {
+      "description": "Result of an individual S6 quality control check.",
+      "properties": {
+        "category": {
+          "enum": [
+            "specs",
+            "subtitle",
+            "visual",
+            "compliance"
+          ],
+          "title": "Category",
+          "type": "string"
+        },
+        "check_id": {
+          "title": "Check Id",
+          "type": "string"
+        },
+        "evidence": {
+          "items": {
+            "$ref": "#/$defs/QCEvidence"
+          },
+          "title": "Evidence",
+          "type": "array"
+        },
+        "message": {
+          "title": "Message",
+          "type": "string"
+        },
+        "score": {
+          "anyOf": [
+            {
+              "maximum": 1.0,
+              "minimum": 0.0,
+              "type": "number"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": null,
+          "title": "Score"
+        },
+        "status": {
+          "enum": [
+            "pass",
+            "warn",
+            "fail"
+          ],
+          "title": "Status",
+          "type": "string"
+        }
+      },
+      "required": [
+        "check_id",
+        "category",
+        "status",
+        "message"
+      ],
+      "title": "QCCheckResult",
+      "type": "object"
+    },
+    "QCEvidence": {
+      "description": "Single evidence item supporting a QC check outcome.",
+      "properties": {
+        "detail": {
+          "additionalProperties": true,
+          "title": "Detail",
+          "type": "object"
+        },
+        "frame_path": {
+          "anyOf": [
+            {
+              "type": "string"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": null,
+          "title": "Frame Path"
+        },
+        "t_s": {
+          "anyOf": [
+            {
+              "minimum": 0.0,
+              "type": "number"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": null,
+          "title": "T S"
+        }
+      },
+      "title": "QCEvidence",
+      "type": "object"
+    }
+  },
+  "description": "Aggregated S6 quality control report with computed summary and overall status.",
+  "properties": {
+    "checks": {
+      "items": {
+        "$ref": "#/$defs/QCCheckResult"
+      },
+      "title": "Checks",
+      "type": "array"
+    },
+    "extracted_frames": {
+      "items": {
+        "type": "string"
+      },
+      "title": "Extracted Frames",
+      "type": "array"
+    },
+    "overall": {
+      "default": "pass",
+      "enum": [
+        "pass",
+        "warn",
+        "fail"
+      ],
+      "title": "Overall",
+      "type": "string"
+    },
+    "summary": {
+      "additionalProperties": {
+        "type": "integer"
+      },
+      "title": "Summary",
+      "type": "object"
+    },
+    "video_blob_sha": {
+      "title": "Video Blob Sha",
+      "type": "string"
+    },
+    "video_path": {
+      "title": "Video Path",
+      "type": "string"
+    }
+  },
+  "required": [
+    "video_path",
+    "video_blob_sha"
+  ],
+  "title": "QCReport",
+  "type": "object"
+}

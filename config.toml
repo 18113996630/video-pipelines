@@ -103,3 +103,14 @@ input_cny_per_mtok = 21.6
 output_cny_per_mtok = 108.0
 cache_read_cny_per_mtok = 2.16
 thinking_cny_per_mtok = 108.0
+
+[qc]
+sample_frame_count = 5
+vlm_fail_score = 0.6
+vlm_warn_score = 0.8
+asr_fail_similarity = 0.5
+asr_warn_similarity = 0.85
+max_subtitle_lines = 2
+cover_fractions = [0.1, 0.5, 0.85]
+worker_poll_interval_s = 1.0
+lease_ttl_s = 300

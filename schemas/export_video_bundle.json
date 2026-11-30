@@ -1,0 +1,103 @@
+{
+  "$defs": {
+    "VideoSpecs": {
+      "properties": {
+        "audio_codec": {
+          "anyOf": [
+            {
+              "type": "string"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": null,
+          "title": "Audio Codec"
+        },
+        "bitrate_kbps": {
+          "minimum": 0,
+          "title": "Bitrate Kbps",
+          "type": "number"
+        },
+        "duration_s": {
+          "exclusiveMinimum": 0,
+          "title": "Duration S",
+          "type": "number"
+        },
+        "fps": {
+          "exclusiveMinimum": 0,
+          "title": "Fps",
+          "type": "number"
+        },
+        "height": {
+          "exclusiveMinimum": 0,
+          "title": "Height",
+          "type": "integer"
+        },
+        "size_bytes": {
+          "minimum": 0,
+          "title": "Size Bytes",
+          "type": "integer"
+        },
+        "video_codec": {
+          "title": "Video Codec",
+          "type": "string"
+        },
+        "width": {
+          "exclusiveMinimum": 0,
+          "title": "Width",
+          "type": "integer"
+        }
+      },
+      "required": [
+        "width",
+        "height",
+        "fps",
+        "duration_s",
+        "bitrate_kbps",
+        "size_bytes",
+        "video_codec"
+      ],
+      "title": "VideoSpecs",
+      "type": "object"
+    }
+  },
+  "description": "S7 exported video package metadata and technical specs.",
+  "properties": {
+    "cover_candidates": {
+      "items": {
+        "type": "string"
+      },
+      "title": "Cover Candidates",
+      "type": "array"
+    },
+    "export_dir": {
+      "title": "Export Dir",
+      "type": "string"
+    },
+    "manifest_path": {
+      "title": "Manifest Path",
+      "type": "string"
+    },
+    "specs": {
+      "$ref": "#/$defs/VideoSpecs"
+    },
+    "video_blob_sha": {
+      "title": "Video Blob Sha",
+      "type": "string"
+    },
+    "video_path": {
+      "title": "Video Path",
+      "type": "string"
+    }
+  },
+  "required": [
+    "export_dir",
+    "video_path",
+    "video_blob_sha",
+    "manifest_path",
+    "specs"
+  ],
+  "title": "ExportVideoBundle",
+  "type": "object"
+}

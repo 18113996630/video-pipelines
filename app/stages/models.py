@@ -343,6 +343,107 @@ class ComposedVideo(BaseModel):
     specs: VideoSpecs
 
 
+class QCEvidence(BaseModel):
+    """Single evidence item supporting a QC check outcome."""
+
+    t_s: float | None = Field(default=None, ge=0.0)
+    frame_path: str | None = None
+    detail: dict[str, Any] = Field(default_factory=dict)
+
+
+class QCCheckResult(BaseModel):
+    """Result of an individual S6 quality control check."""
+
+    check_id: str
+    category: Literal["specs", "subtitle", "visual", "compliance"]
+    status: Literal["pass", "warn", "fail"]
+    score: float | None = Field(default=None, ge=0.0, le=1.0)
+    message: str
+    evidence: list[QCEvidence] = Field(default_factory=list)
+
+
+class QCReport(BaseModel):
+    """Aggregated S6 quality control report with computed summary and overall status."""
+
+    video_path: str
+    video_blob_sha: str
+    extracted_frames: list[str] = Field(default_factory=list)
+    checks: list[QCCheckResult] = Field(default_factory=list)
+    overall: Literal["pass", "warn", "fail"] = "pass"
+    summary: dict[str, int] = Field(default_factory=dict)
+
+    @model_validator(mode="after")
+    def compute_overall(self) -> QCReport:
+        counts = {"pass": 0, "warn": 0, "fail": 0}
+        for check in self.checks:
+            counts[check.status] = counts.get(check.status, 0) + 1
+        self.summary = counts
+        if counts["fail"] > 0:
+            self.overall = "fail"
+        elif counts["warn"] > 0:
+            self.overall = "warn"
+        else:
+            self.overall = "pass"
+        return self
+
+
+class ExportVideoBundle(BaseModel):
+    """S7 exported video package metadata and technical specs."""
+
+    export_dir: str
+    video_path: str
+    video_blob_sha: str
+    cover_candidates: list[str] = Field(default_factory=list)
+    manifest_path: str
+    specs: VideoSpecs
+
+
+class ExportManifest(BaseModel):
+    """Full provenance, compliance, and cost manifest written alongside an exported video."""
+
+    run_id: str
+    project_id: str
+    project_name: str
+    exported_at: str
+    ai_label_declared: bool = True
+    platform: str
+    video_path: str
+    video_blob_sha: str
+    cover_candidates: list[str] = Field(default_factory=list)
+    script_version: int = Field(ge=1)
+    storyboard_version: int = Field(ge=1)
+    asset_sources: list[dict[str, Any]] = Field(default_factory=list)
+    model_calls: list[dict[str, Any]] = Field(default_factory=list)
+    reviews: list[dict[str, Any]] = Field(default_factory=list)
+    lineage_tree: dict[str, Any] = Field(default_factory=dict)
+    total_cost_cny: float = Field(default=0.0, ge=0.0)
+
+
+class MetricEntry(BaseModel):
+    """Single S8 post-publish performance record for a run/video."""
+
+    id: str | None = None
+    run_id: str
+    video_artifact_id: str | None = None
+    video_version: int | None = Field(default=None, ge=1)
+    platform: str = Field(min_length=1)
+    date: str = Field(pattern=r"^\d{4}-\d{2}-\d{2}$")
+    impressions: int | None = Field(default=None, ge=0)
+    play_3s_rate: float | None = Field(default=None, ge=0.0, le=1.0)
+    completion_rate: float | None = Field(default=None, ge=0.0, le=1.0)
+    ctr: float | None = Field(default=None, ge=0.0, le=1.0)
+    conversions: int | None = Field(default=None, ge=0)
+    spend_cny: float | None = Field(default=None, ge=0.0)
+    variables_snapshot: dict[str, Any] = Field(default_factory=dict)
+
+
+class MetricsBatch(BaseModel):
+    """Batch container for S8 ingested performance metrics."""
+
+    total_records: int = Field(default=0, ge=0)
+    records: list[MetricEntry] = Field(default_factory=list)
+
+
 EXPORT_MODELS: dict[str, type[BaseModel]] = {
     "brief": Brief,
     "creative_directions": CreativeDirections,
@@ -351,6 +452,10 @@ EXPORT_MODELS: dict[str, type[BaseModel]] = {
     "storyboard": Storyboard,
     "asset_bundle": AssetBundle,
     "composed_video": ComposedVideo,
+    "qc_report": QCReport,
+    "export_video_bundle": ExportVideoBundle,
+    "export_manifest": ExportManifest,
+    "metrics_batch": MetricsBatch,
     "product_profile": ProductProfile,
     "brand_kit": BrandKit,
     "media_asset": MediaAsset,

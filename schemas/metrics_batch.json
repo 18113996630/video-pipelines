@@ -1,0 +1,171 @@
+{
+  "$defs": {
+    "MetricEntry": {
+      "description": "Single S8 post-publish performance record for a run/video.",
+      "properties": {
+        "completion_rate": {
+          "anyOf": [
+            {
+              "maximum": 1.0,
+              "minimum": 0.0,
+              "type": "number"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": null,
+          "title": "Completion Rate"
+        },
+        "conversions": {
+          "anyOf": [
+            {
+              "minimum": 0,
+              "type": "integer"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": null,
+          "title": "Conversions"
+        },
+        "ctr": {
+          "anyOf": [
+            {
+              "maximum": 1.0,
+              "minimum": 0.0,
+              "type": "number"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": null,
+          "title": "Ctr"
+        },
+        "date": {
+          "pattern": "^\\d{4}-\\d{2}-\\d{2}$",
+          "title": "Date",
+          "type": "string"
+        },
+        "id": {
+          "anyOf": [
+            {
+              "type": "string"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": null,
+          "title": "Id"
+        },
+        "impressions": {
+          "anyOf": [
+            {
+              "minimum": 0,
+              "type": "integer"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": null,
+          "title": "Impressions"
+        },
+        "platform": {
+          "minLength": 1,
+          "title": "Platform",
+          "type": "string"
+        },
+        "play_3s_rate": {
+          "anyOf": [
+            {
+              "maximum": 1.0,
+              "minimum": 0.0,
+              "type": "number"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": null,
+          "title": "Play 3S Rate"
+        },
+        "run_id": {
+          "title": "Run Id",
+          "type": "string"
+        },
+        "spend_cny": {
+          "anyOf": [
+            {
+              "minimum": 0.0,
+              "type": "number"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": null,
+          "title": "Spend Cny"
+        },
+        "variables_snapshot": {
+          "additionalProperties": true,
+          "title": "Variables Snapshot",
+          "type": "object"
+        },
+        "video_artifact_id": {
+          "anyOf": [
+            {
+              "type": "string"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": null,
+          "title": "Video Artifact Id"
+        },
+        "video_version": {
+          "anyOf": [
+            {
+              "minimum": 1,
+              "type": "integer"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": null,
+          "title": "Video Version"
+        }
+      },
+      "required": [
+        "run_id",
+        "platform",
+        "date"
+      ],
+      "title": "MetricEntry",
+      "type": "object"
+    }
+  },
+  "description": "Batch container for S8 ingested performance metrics.",
+  "properties": {
+    "records": {
+      "items": {
+        "$ref": "#/$defs/MetricEntry"
+      },
+      "title": "Records",
+      "type": "array"
+    },
+    "total_records": {
+      "default": 0,
+      "minimum": 0,
+      "title": "Total Records",
+      "type": "integer"
+    }
+  },
+  "title": "MetricsBatch",
+  "type": "object"
+}

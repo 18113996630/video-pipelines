@@ -13,10 +13,17 @@ from app.stages.models import (
     CreativeDirections,
     CreativeOption,
     Cta,
+    ExportManifest,
+    ExportVideoBundle,
     FactCheckIssue,
     FactCheckReport,
     Hook,
+    MetricEntry,
+    MetricsBatch,
     OverlaySpec,
+    QCCheckResult,
+    QCEvidence,
+    QCReport,
     RecordingClip,
     Script,
     ScriptSegment,
@@ -165,7 +172,11 @@ def test_export_schemas_writes_all_models(tmp_path: Path) -> None:
         "brief",
         "composed_video",
         "creative_directions",
+        "export_manifest",
+        "export_video_bundle",
         "fact_check_report",
+        "metrics_batch",
+        "qc_report",
         "script",
         "storyboard",
         "product_profile",
@@ -437,4 +448,84 @@ def test_audio_mix_spec_rejects_zero_attack_and_release() -> None:
     valid = AudioMixSpec(voiceover_path="/tmp/vo.wav", ducking_attack_ms=1, ducking_release_ms=1)
     assert valid.ducking_attack_ms == 1
     assert valid.ducking_release_ms == 1
+
+
+def test_qc_report_and_export_and_metrics_models() -> None:
+    report = QCReport(
+        video_path="/tmp/final.mp4",
+        video_blob_sha="a" * 64,
+        extracted_frames=["/tmp/frame_1.000.png"],
+        checks=[
+            QCCheckResult(
+                check_id="specs",
+                category="specs",
+                status="pass",
+                message="Specs within target",
+                evidence=[QCEvidence(detail={"width": 1080, "height": 1920})],
+            ),
+            QCCheckResult(
+                check_id="visual_vlm",
+                category="visual",
+                status="warn",
+                score=0.78,
+                message="Minor jitter",
+                evidence=[QCEvidence(t_s=1.0, frame_path="/tmp/frame_1.000.png")],
+            ),
+        ],
+    )
+    assert report.overall == "warn"
+    assert report.summary == {"pass": 1, "warn": 1, "fail": 0}
+
+    bundle = ExportVideoBundle(
+        export_dir="/tmp/exports/run_1",
+        video_path="/tmp/exports/run_1/final.mp4",
+        video_blob_sha="b" * 64,
+        cover_candidates=["/tmp/exports/run_1/covers/cover_1.png"],
+        manifest_path="/tmp/exports/run_1/manifest.json",
+        specs=VideoSpecs(
+            width=1080,
+            height=1920,
+            fps=30.0,
+            duration_s=30.0,
+            bitrate_kbps=8000.0,
+            size_bytes=1024000,
+            video_codec="h264",
+            audio_codec="aac",
+        ),
+    )
+    manifest = ExportManifest(
+        run_id="run_1",
+        project_id="prj_1",
+        project_name="FlowNote",
+        exported_at="2026-11-30T00:00:00Z",
+        platform="douyin",
+        video_path=bundle.video_path,
+        video_blob_sha=bundle.video_blob_sha,
+        cover_candidates=bundle.cover_candidates,
+        script_version=1,
+        storyboard_version=1,
+    )
+    batch = MetricsBatch(
+        total_records=1,
+        records=[
+            MetricEntry(
+                run_id="run_1",
+                platform="douyin",
+                date="2026-11-30",
+                impressions=1000,
+                play_3s_rate=0.42,
+                completion_rate=0.18,
+                ctr=0.035,
+                conversions=12,
+                spend_cny=120.5,
+            )
+        ],
+    )
+    assert QCReport.model_validate_json(report.model_dump_json()) == report
+    assert ExportVideoBundle.model_validate_json(bundle.model_dump_json()) == bundle
+    assert ExportManifest.model_validate_json(manifest.model_dump_json()) == manifest
+    assert MetricsBatch.model_validate_json(batch.model_dump_json()) == batch
+
+    with pytest.raises(ValidationError):
+        MetricEntry(run_id="run_1", platform="douyin", date="2026-11-30", ctr=1.5)
 

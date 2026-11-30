@@ -89,6 +89,22 @@ class ComposeConfig(BaseModel):
     cta_duration_s: float = 3.0
 
 
+class QCConfig(BaseModel):
+    """Configuration for quality control checks, cover extraction, and background worker polling."""
+
+    model_config = ConfigDict(extra="forbid")
+
+    sample_frame_count: int = Field(default=5, ge=1)
+    vlm_fail_score: float = Field(default=0.6, ge=0.0, le=1.0)
+    vlm_warn_score: float = Field(default=0.8, ge=0.0, le=1.0)
+    asr_fail_similarity: float = Field(default=0.5, ge=0.0, le=1.0)
+    asr_warn_similarity: float = Field(default=0.85, ge=0.0, le=1.0)
+    max_subtitle_lines: int = Field(default=2, ge=1)
+    cover_fractions: list[float] = Field(default_factory=lambda: [0.1, 0.5, 0.85])
+    worker_poll_interval_s: float = Field(default=1.0, gt=0.0)
+    lease_ttl_s: int = Field(default=300, ge=10)
+
+
 class ProvidersConfig(BaseModel):
     model_config = ConfigDict(extra="forbid")
 
@@ -154,6 +170,7 @@ class Settings(BaseModel):
     logging: LoggingConfig = Field(default_factory=LoggingConfig)
     ffmpeg: FfmpegConfig = Field(default_factory=FfmpegConfig)
     compose: ComposeConfig = Field(default_factory=ComposeConfig)
+    qc: QCConfig = Field(default_factory=QCConfig)
     pricing: PricingConfig = Field(default_factory=PricingConfig)
 
     @model_validator(mode="after")
