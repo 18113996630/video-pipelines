@@ -3,11 +3,14 @@ from __future__ import annotations
 import difflib
 import json
 import shutil
+import time
+from collections.abc import Callable
 from importlib.metadata import version as package_version
 from pathlib import Path
 from typing import Optional
 
 import typer
+from pydantic import ValidationError
 
 from app.assetlib.loader import import_library, load_library, validate_library
 from app.assetlib.models import AssetLibrary
@@ -20,13 +23,17 @@ from app.core.media import extract_frame, probe_media
 from app.core.prompts import PromptManager
 from app.core.state_machine import RejectReasonCode, StageStatus
 from app.core.util import canonical_json_bytes
+from app.orchestrator import SQLiteWorker
 from app.providers.registry import ProviderRegistry
 from app.providers.runtime import CallContext
+from app.services.dashboard import DashboardService
+from app.services.export import ExportService
 from app.services.lineage import LineageService
+from app.services.metrics import CsvValidationError, MetricsService
 from app.services.orchestrator import PipelineOrchestrator
 from app.services.review import ReviewService
 from app.services.s4_assets import AssetBundleService
-from app.stages.models import Script, Storyboard
+from app.stages.models import MetricEntry, Script, Storyboard
 from app.stages.registry import StageRegistry
 from app.storage.artifact_store import ArtifactStore
 from app.storage.blob_store import BlobStore
@@ -44,6 +51,8 @@ stage_app = typer.Typer(help="流水线 Stage 操作", no_args_is_help=True)
 app.add_typer(stage_app, name="stage")
 review_app = typer.Typer(help="人工审核操作", no_args_is_help=True)
 app.add_typer(review_app, name="review")
+metrics_app = typer.Typer(help="投放效果指标操作", no_args_is_help=True)
+app.add_typer(metrics_app, name="metrics")
 
 
 @app.callback()
@@ -676,14 +685,14 @@ def stage_diff(
         database.close()
 
 
-@review_app.command("approve")
-def review_approve(
-    ctx: typer.Context,
-    run_id: str = typer.Argument(..., help="Run ID"),
-    stage_key: str = typer.Argument(..., help="Stage Key"),
-    note: str = typer.Option("", "--note", help="审核备注"),
+def _run_review_stage_action(
+    settings: Settings,
+    run_id: str,
+    stage_key: str,
+    action_label: str,
+    error_label: str,
+    action_fn: Callable[[ReviewService, str], None],
 ) -> None:
-    settings = _settings(ctx)
     try:
         database = _database(settings)
     except PipelineError as exc:
@@ -697,22 +706,58 @@ def review_approve(
             typer.echo(f"未找到 StageRun: run_id={run_id}, stage={stage_key}", err=True)
             raise typer.Exit(code=1)
 
-        store, blobs, lineage, review, orchestrator = _services(settings, database)
-        review.approve(latest_sr["id"], note=note)
+        _, _, _, review, orchestrator = _services(settings, database)
+        action_fn(review, latest_sr["id"])
 
         run = RunRepo(database).get(run_id)
         advanced: list[str] = []
         if bool(run["auto_advance"]):
             advanced = orchestrator.advance_run(run_id)
 
-        typer.echo(f"approved stage {stage_key} (stage_run_id={latest_sr['id']})")
+        typer.echo(f"{action_label} stage {stage_key} (stage_run_id={latest_sr['id']})")
         if advanced:
             typer.echo(f"auto advanced stages: {', '.join(advanced)}")
     except PipelineError as exc:
-        typer.echo(f"审核批准失败: {exc}", err=True)
+        typer.echo(f"{error_label}: {exc}", err=True)
         raise typer.Exit(code=1)
     finally:
         database.close()
+
+
+@review_app.command("approve")
+def review_approve(
+    ctx: typer.Context,
+    run_id: str = typer.Argument(..., help="Run ID"),
+    stage_key: str = typer.Argument(..., help="Stage Key"),
+    note: str = typer.Option("", "--note", help="审核备注"),
+    force: bool = typer.Option(False, "--force", "-f", help="强制通过（如忽略 S6 QC fail 阻断）"),
+) -> None:
+    _run_review_stage_action(
+        _settings(ctx),
+        run_id,
+        stage_key,
+        action_label="approved",
+        error_label="审核批准失败",
+        action_fn=lambda review, sr_id: review.approve(sr_id, note=note, force=force),
+    )
+
+
+@review_app.command("confirm-reuse")
+def review_confirm_reuse(
+    ctx: typer.Context,
+    run_id: str = typer.Argument(..., help="Run ID"),
+    stage_key: str = typer.Argument(..., help="Stage Key"),
+    note: str = typer.Option("", "--note", help="确认复用说明备注"),
+) -> None:
+    """确认复用上游已批准后的陈旧（stale）阶段产物。"""
+    _run_review_stage_action(
+        _settings(ctx),
+        run_id,
+        stage_key,
+        action_label="confirmed reuse for",
+        error_label="确认复用失败",
+        action_fn=lambda review, sr_id: review.confirm_reuse(sr_id, note=note),
+    )
 
 
 @review_app.command("reject")
@@ -1101,3 +1146,282 @@ def rerun_cmd(
         raise typer.Exit(code=1)
     finally:
         database.close()
+
+
+@app.command("export")
+def export_cmd(
+    ctx: typer.Context,
+    run_id: str = typer.Argument(..., help="Run ID"),
+    out: Optional[Path] = typer.Option(None, "--out", "-o", help="导出目录路径（默认 data/exports/<run_id>）"),
+) -> None:
+    """导出成片视频、封面候选帧与完整血缘 manifest.json。"""
+    settings = _settings(ctx)
+    try:
+        database = _database(settings)
+    except PipelineError as exc:
+        typer.echo(f"初始化数据库失败: {exc}", err=True)
+        raise typer.Exit(code=1)
+
+    try:
+        store, blobs, _, _, _ = _services(settings, database)
+        export_svc = ExportService(
+            settings=settings,
+            db=database,
+            artifact_store=store,
+            blobs=blobs,
+            actor=settings.actor,
+        )
+        bundle, _ = export_svc.export_run(run_id, out_dir=out)
+        typer.echo(f"exported run {run_id}: {bundle.export_dir}")
+        typer.echo(f"  video: {bundle.video_path}")
+        typer.echo(f"  covers: {len(bundle.cover_candidates)}")
+        typer.echo(f"  manifest: {bundle.manifest_path}")
+    except PipelineError as exc:
+        typer.echo(f"导出失败: {exc}", err=True)
+        raise typer.Exit(code=1)
+    finally:
+        database.close()
+
+
+@metrics_app.command("import")
+def metrics_import(
+    ctx: typer.Context,
+    csv_file: Path = typer.Argument(..., help="投放效果 CSV 文件路径"),
+) -> None:
+    """从 CSV 批量导入投放效果指标（全量校验通过后原子写入）。"""
+    settings = _settings(ctx)
+    if not csv_file.is_file():
+        typer.echo(f"CSV 文件不存在: {csv_file}", err=True)
+        raise typer.Exit(code=1)
+    try:
+        csv_text = csv_file.read_text(encoding="utf-8")
+    except (OSError, UnicodeDecodeError) as exc:
+        typer.echo(f"读取 CSV 文件失败: {exc}", err=True)
+        raise typer.Exit(code=1)
+
+    try:
+        database = _database(settings)
+    except PipelineError as exc:
+        typer.echo(f"初始化数据库失败: {exc}", err=True)
+        raise typer.Exit(code=1)
+
+    try:
+        store, _, _, _, _ = _services(settings, database)
+        metrics_svc = MetricsService(db=database, artifact_store=store, actor=settings.actor)
+        batch = metrics_svc.import_csv(csv_text)
+        typer.echo(f"imported {batch.total_records} metric record(s)")
+    except CsvValidationError as exc:
+        typer.echo(f"CSV 校验失败 ({len(exc.errors)} 个错误):", err=True)
+        for err in exc.errors:
+            typer.echo(f"  row {err.row_number} [{err.column}]: {err.message}", err=True)
+        raise typer.Exit(code=1)
+    except PipelineError as exc:
+        typer.echo(f"导入指标失败: {exc}", err=True)
+        raise typer.Exit(code=1)
+    finally:
+        database.close()
+
+
+@metrics_app.command("add")
+def metrics_add(
+    ctx: typer.Context,
+    run_id: str = typer.Argument(..., help="Run ID"),
+    platform: str = typer.Option(..., "--platform", help="投放平台"),
+    date: str = typer.Option(..., "--date", help="投放日期 (YYYY-MM-DD)"),
+    impressions: Optional[int] = typer.Option(None, "--impressions", help="曝光量"),
+    play_3s_rate: Optional[float] = typer.Option(None, "--play-3s-rate", help="3秒完播率 (0.0-1.0)"),
+    completion_rate: Optional[float] = typer.Option(None, "--completion-rate", help="完播率 (0.0-1.0)"),
+    ctr: Optional[float] = typer.Option(None, "--ctr", help="点击率 (0.0-1.0)"),
+    conversions: Optional[int] = typer.Option(None, "--conversions", help="转化数"),
+    spend_cny: Optional[float] = typer.Option(None, "--spend-cny", help="消耗金额 (CNY)"),
+) -> None:
+    """录入单条投放效果指标。"""
+    settings = _settings(ctx)
+    try:
+        entry = MetricEntry(
+            run_id=run_id,
+            platform=platform,
+            date=date,
+            impressions=impressions,
+            play_3s_rate=play_3s_rate,
+            completion_rate=completion_rate,
+            ctr=ctr,
+            conversions=conversions,
+            spend_cny=spend_cny,
+        )
+    except ValidationError as exc:
+        typer.echo(f"指标参数校验失败: {exc}", err=True)
+        raise typer.Exit(code=1)
+
+    try:
+        database = _database(settings)
+    except PipelineError as exc:
+        typer.echo(f"初始化数据库失败: {exc}", err=True)
+        raise typer.Exit(code=1)
+
+    try:
+        store, _, _, _, _ = _services(settings, database)
+        metrics_svc = MetricsService(db=database, artifact_store=store, actor=settings.actor)
+        record_id = metrics_svc.ingest_entry(entry)
+        typer.echo(f"added metric record {record_id} for run {run_id} ({platform} {date})")
+    except (PipelineError, ValueError) as exc:
+        typer.echo(f"录入指标失败: {exc}", err=True)
+        raise typer.Exit(code=1)
+    finally:
+        database.close()
+
+
+@app.command("dashboard")
+def dashboard_cmd(
+    ctx: typer.Context,
+    as_json: bool = typer.Option(False, "--json", help="以 JSON 格式输出看板摘要"),
+) -> None:
+    """查看质量、成本、耗时与投放效果看板摘要。"""
+    settings = _settings(ctx)
+    try:
+        database = _database(settings)
+    except PipelineError as exc:
+        typer.echo(f"初始化数据库失败: {exc}", err=True)
+        raise typer.Exit(code=1)
+
+    try:
+        store, _, _, _, _ = _services(settings, database)
+        summary = DashboardService(db=database, artifact_store=store).get_summary()
+        if as_json:
+            typer.echo(json.dumps(summary, ensure_ascii=False, indent=2))
+            return
+
+        expensive = summary.get("most_expensive_stage")
+        slowest = summary.get("slowest_stage")
+        most_rejected = summary.get("most_rejected_stage")
+        top_reason = summary.get("top_rejection_reason")
+
+        typer.echo("=== Dashboard Summary ===")
+        typer.echo(
+            "Most Expensive Stage: "
+            + (
+                f"{expensive['stage_key']} (cost={expensive['total_cost_cny']:.4f} CNY, calls={expensive['call_count']}, cache_hits={expensive['cache_hits']})"
+                if expensive
+                else "N/A"
+            )
+        )
+        typer.echo(
+            "Slowest Stage:        "
+            + (
+                f"{slowest['stage_key']} (avg={slowest['avg_duration_s']:.2f}s, max={slowest['max_duration_s']:.2f}s, runs={slowest['run_count']})"
+                if slowest
+                else "N/A"
+            )
+        )
+        typer.echo(
+            "Most Rejected Stage:  "
+            + (
+                f"{most_rejected['stage_key']} (rejects={most_rejected['reject_count']}, rate={most_rejected['reject_rate']:.2%})"
+                if most_rejected
+                else "N/A"
+            )
+        )
+        typer.echo(
+            "Top Rejection Reason: "
+            + (
+                f"{top_reason['reason_code']} (count={top_reason['count']})"
+                if top_reason
+                else "N/A"
+            )
+        )
+
+        qc_checks = summary.get("qc_checks") or []
+        typer.echo("")
+        typer.echo("QC Checks:")
+        if not qc_checks:
+            typer.echo("  (none)")
+        else:
+            for chk in qc_checks:
+                typer.echo(
+                    f"  {chk['check_id']} [{chk['category']}]: fail={chk['fail_count']}, warn={chk['warn_count']}, pass={chk['pass_count']}, total={chk['total']} (fail_rate={chk['fail_rate']:.2%})"
+                )
+
+        runs = summary.get("runs") or []
+        exported_count = sum(1 for r in runs if r.get("exported"))
+        typer.echo("")
+        typer.echo(f"Runs Overview: total={len(runs)}, exported={exported_count}")
+        for r in runs[:10]:
+            typer.echo(
+                f"  {r['run_id']} | {r['project_name']} | {r['status']} | cost={r['total_cost_cny']:.4f} CNY | dur={r['total_duration_s']:.2f}s | exported={r['exported']}"
+            )
+
+        metrics_summary = summary.get("metrics_summary") or []
+        typer.echo("")
+        typer.echo(f"Metrics Overview: groups={len(metrics_summary)}")
+        for m in metrics_summary:
+            ctr_str = f"{m['avg_ctr']:.2%}" if m.get("avg_ctr") is not None else "-"
+            comp_str = f"{m['avg_completion_rate']:.2%}" if m.get("avg_completion_rate") is not None else "-"
+            typer.echo(
+                f"  {m['run_id']} | {m['platform']} | records={m['record_count']} | imp={m['impressions']} | conv={m['conversions']} | spend={m['spend_cny']:.2f} CNY | ctr={ctr_str} | comp={comp_str}"
+            )
+    finally:
+        database.close()
+
+
+@app.command("worker")
+def worker_cmd(
+    ctx: typer.Context,
+    once: bool = typer.Option(False, "--once", help="仅执行一次租约恢复与单条队列任务消费后退出"),
+    poll_interval: Optional[float] = typer.Option(
+        None, "--poll-interval", help="轮询间隔秒数（默认使用配置 qc.worker_poll_interval_s）"
+    ),
+) -> None:
+    """运行后台 SQLite 任务队列 Worker。"""
+    settings = _settings(ctx)
+    interval = poll_interval if poll_interval is not None else settings.qc.worker_poll_interval_s
+    if interval <= 0:
+        typer.echo("--poll-interval 必须大于 0", err=True)
+        raise typer.Exit(code=1)
+
+    try:
+        database = _database(settings)
+    except PipelineError as exc:
+        typer.echo(f"初始化数据库失败: {exc}", err=True)
+        raise typer.Exit(code=1)
+
+    try:
+        store, blobs, _, _, _ = _services(settings, database)
+        worker = SQLiteWorker(settings=settings, db=database, artifact_store=store, blobs=blobs)
+        recovered = worker.recover_expired_leases()
+        if recovered:
+            typer.echo(f"recovered {recovered} expired lease(s)")
+        if once:
+            processed = worker.run_once()
+            typer.echo(f"worker once complete (processed={processed})")
+            return
+
+        typer.echo(f"worker started (poll_interval={interval}s)")
+        try:
+            while True:
+                did_work = worker.run_once()
+                if not did_work:
+                    time.sleep(interval)
+        except KeyboardInterrupt:
+            typer.echo("worker stopped")
+    finally:
+        database.close()
+
+
+@app.command("serve")
+def serve_cmd(
+    ctx: typer.Context,
+    host: str = typer.Option("127.0.0.1", "--host", help="HTTP 监听地址"),
+    port: int = typer.Option(8000, "--port", help="HTTP 监听端口"),
+    no_worker: bool = typer.Option(False, "--no-worker", help="禁用内嵌后台 Worker"),
+) -> None:
+    """启动本地 Web UI 与 HTTP API 服务。"""
+    settings = _settings(ctx)
+    try:
+        import uvicorn
+        from app.api.app import create_app
+    except ImportError as exc:
+        typer.echo(f"启动服务失败，缺少依赖或模块: {exc}", err=True)
+        raise typer.Exit(code=1)
+
+    fastapi_app = create_app(settings=settings, enable_worker=not no_worker)
+    uvicorn.run(fastapi_app, host=host, port=port)
