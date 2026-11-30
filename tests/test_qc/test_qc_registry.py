@@ -471,6 +471,11 @@ def test_run_qc_loads_upstreams_runs_checks_and_records_event(
         return target
 
     monkeypatch.setattr("app.qc.runner.extract_frame", fake_extract_frame)
+    monkeypatch.setattr(
+        QCRegistry,
+        "discover",
+        classmethod(lambda cls, package_name="app.qc.checks": cls.list_checks()),
+    )
 
     executed_order: list[str] = []
 

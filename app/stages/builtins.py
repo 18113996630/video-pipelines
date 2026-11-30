@@ -8,6 +8,7 @@ from app.stages.s2_script import s2_script_runner
 from app.stages.s3_storyboard import s3_storyboard_runner
 from app.stages.s4_assets import s4_assets_runner
 from app.stages.s5_compose import s5_compose_runner
+from app.stages.s6_qc import s6_qc_runner
 
 
 def _make_placeholder_runner(stage_key: str, output_slots: list[str]) -> StageRunner:
@@ -107,7 +108,7 @@ BUILTIN_STAGES: tuple[StageDef, ...] = (
         optional=False,
         input_keys=["S5"],
         output_slots=["qc_report"],
-        runner=_make_placeholder_runner("S6", ["qc_report"]),
+        runner=s6_qc_runner,
     ),
     StageDef(
         key="S7",

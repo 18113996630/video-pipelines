@@ -158,7 +158,7 @@ def test_get_unknown_stage_raises_not_found_error() -> None:
 
 
 def test_placeholder_runners_produce_valid_payloads() -> None:
-    placeholder_stages = [s for s in BUILTIN_STAGES if s.key in ("S6", "S7", "S8")]
+    placeholder_stages = [s for s in BUILTIN_STAGES if s.key in ("S7", "S8")]
     for stage in placeholder_stages:
         ctx = _dummy_context(stage.key)
         result = stage.runner(ctx)
@@ -170,6 +170,16 @@ def test_placeholder_runners_produce_valid_payloads() -> None:
             assert payload.get("status") == "ok"
             assert payload.get("stage") == stage.key
             assert payload.get("slot") == slot
+
+
+def test_s6_stage_wires_real_qc_runner() -> None:
+    from app.stages.s6_qc import s6_qc_runner
+
+    stage = StageRegistry.get("S6")
+    assert stage.runner is s6_qc_runner
+    assert stage.gate_required is True
+    assert stage.input_keys == ["S5"]
+    assert stage.output_slots == ["qc_report"]
 
 
 def test_register_custom_stage() -> None:
