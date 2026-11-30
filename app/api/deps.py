@@ -13,7 +13,7 @@ from fastapi.templating import Jinja2Templates
 from app.assetlib.loader import load_library
 from app.assetlib.models import AssetLibrary
 from app.core.config import Settings
-from app.core.errors import AssetValidationError
+from app.core.errors import AssetValidationError, NotFoundError
 from app.orchestrator.executor import Executor
 from app.services.export import ExportService
 from app.services.lineage import LineageService
@@ -180,62 +180,83 @@ def build_media_url(settings: Settings, path_str: str | None) -> str:
     return ""
 
 
+def _is_contained_product_dir(candidate: Path, assets_root: Path, products_root: Path) -> bool:
+    try:
+        resolved = candidate.resolve()
+    except OSError:
+        return False
+    return (
+        resolved.is_relative_to(assets_root)
+        and resolved != assets_root
+        and resolved != products_root
+    )
+
+
 def list_product_dirs(settings: Settings) -> list[Path]:
     """List available product asset directories containing profile.yaml."""
     assets_dir = Path(settings.paths.assets_dir)
     if not assets_dir.exists():
         return []
+    assets_root = assets_dir.resolve()
+    products_root = (assets_root / "products").resolve()
     dirs: list[Path] = []
     for base in (assets_dir, assets_dir / "products"):
         if not base.exists():
             continue
         for child in sorted(base.iterdir()):
-            if child.is_dir() and (child / "profile.yaml").exists() and child not in dirs:
+            if (
+                child.is_dir()
+                and _is_contained_product_dir(child, assets_root, products_root)
+                and (child / "profile.yaml").exists()
+                and child not in dirs
+            ):
                 dirs.append(child)
     return dirs
 
 
 def resolve_project_dir(settings: Settings, project_name: str | None = None) -> Path | None:
-    """Resolve the product asset directory for a project name or first available product."""
+    """Resolve a contained product directory; raise NotFoundError if an explicit name is missing or invalid."""
     assets_dir = Path(settings.paths.assets_dir)
-    candidates: list[Path] = []
-    if project_name:
-        candidates.extend(
-            [
-                assets_dir / project_name.lower(),
-                assets_dir / project_name,
-                assets_dir / "products" / project_name.lower(),
-                assets_dir / "products" / project_name,
-            ]
-        )
-    candidates.extend(list_product_dirs(settings))
-    for candidate in candidates:
-        if candidate.exists() and (candidate / "profile.yaml").exists():
-            return candidate
+    assets_root = assets_dir.resolve()
+    products_root = (assets_root / "products").resolve()
+
+    cleaned = (project_name or "").strip()
+    if cleaned:
+        if "/" in cleaned or "\\" in cleaned or ".." in cleaned:
+            raise NotFoundError(f"project asset directory not found: {project_name}")
+        candidates = [
+            assets_dir / cleaned.lower(),
+            assets_dir / cleaned,
+            assets_dir / "products" / cleaned.lower(),
+            assets_dir / "products" / cleaned,
+        ]
+        for candidate in candidates:
+            if (
+                _is_contained_product_dir(candidate, assets_root, products_root)
+                and candidate.is_dir()
+                and (candidate / "profile.yaml").exists()
+            ):
+                return candidate.resolve()
+        raise NotFoundError(f"project asset directory not found: {project_name}")
+
+    for candidate in list_product_dirs(settings):
+        if _is_contained_product_dir(candidate, assets_root, products_root):
+            return candidate.resolve()
     return None
 
 
 def load_project_library(settings: Settings, project_name: str | None = None) -> AssetLibrary | None:
     """Locate and load an AssetLibrary for a project name or first available product folder."""
-    assets_dir = Path(settings.paths.assets_dir)
-    candidates: list[Path] = []
-    if project_name:
-        candidates.extend(
-            [
-                assets_dir / project_name.lower(),
-                assets_dir / project_name,
-                assets_dir / "products" / project_name.lower(),
-                assets_dir / "products" / project_name,
-            ]
-        )
-    candidates.extend(list_product_dirs(settings))
-    for candidate in candidates:
-        if candidate.exists() and (candidate / "profile.yaml").exists():
-            try:
-                return load_library(candidate)
-            except (OSError, AssetValidationError):
-                continue
-    return None
+    try:
+        product_dir = resolve_project_dir(settings, project_name)
+    except NotFoundError:
+        return None
+    if product_dir is None:
+        return None
+    try:
+        return load_library(product_dir)
+    except (OSError, AssetValidationError):
+        return None
 
 
 def safe_redirect_target(target: str | None, fallback: str) -> str:

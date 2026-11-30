@@ -136,5 +136,5 @@ S1 创意方向生成 / S2 分镜脚本编写 / S3 分镜设计，接真实 LLM 
 
 验证（离线非宿主 ffmpeg 套件，本机 `/opt/homebrew/bin/ffmpeg` 为 x86_64 架构）：
 
-- `uv run pytest tests/test_api/ tests/test_e2e_m5_full.py tests/test_prompts/test_static_scan.py -v` → **17 passed**。
-- `uv run pytest -k "not test_mock_media and not test_mock_av and not test_base and not test_smoke and not real_ffmpeg and not test_e2e_orchestration" -q` → **397 passed, 23 deselected**。
+- `uv run pytest tests/test_api/ tests/test_e2e_m5_full.py tests/test_prompts/test_static_scan.py -v` → **19 passed**。
+- `uv run pytest -k "not test_mock_media and not test_mock_av and not test_base and not test_smoke and not real_ffmpeg and not test_e2e_orchestration" -q` → **399 passed, 23 deselected**。

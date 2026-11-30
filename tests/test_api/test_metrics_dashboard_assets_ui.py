@@ -562,3 +562,111 @@ def test_assets_browse_and_upload_updates_yaml_db_and_propagates_stale(
         files={"file": ("big.png", MINIMAL_PNG + b"0" * 512, "image/png")},
     )
     assert res_big.status_code == 413
+
+
+def test_assets_rejects_escaping_or_unknown_project(
+    ui_env: tuple[Settings, str, TestClient],
+) -> None:
+    settings, _, client = ui_env
+    assets_dir = Path(settings.paths.assets_dir)
+    flownote_dir = assets_dir / "flownote"
+    outside_dir = assets_dir.parent / "outside"
+    outside_dir.mkdir(parents=True, exist_ok=True)
+    shutil.copy2(flownote_dir / "profile.yaml", outside_dir / "profile.yaml")
+    shutil.copy2(flownote_dir / "media.yaml", outside_dir / "media.yaml")
+
+    before_media = (flownote_dir / "media.yaml").read_bytes()
+    before_files = sorted(p.name for p in (flownote_dir / "files").iterdir())
+
+    for bad_project in ("../outside", "nonexistent"):
+        res_get = client.get(f"/assets?project={bad_project}")
+        assert res_get.status_code in (404, 422)
+
+        res_post = client.post(
+            "/assets/upload",
+            data={
+                "project": bad_project,
+                "id": "should_not_exist",
+                "kind": "image",
+                "license_status": "owned",
+            },
+            files={"file": ("hack.png", MINIMAL_PNG, "image/png")},
+        )
+        assert res_post.status_code in (404, 422)
+
+    assert (flownote_dir / "media.yaml").read_bytes() == before_media
+    assert sorted(p.name for p in (flownote_dir / "files").iterdir()) == before_files
+    assert not (outside_dir / "files" / "should_not_exist.png").exists()
+
+
+def test_assets_upload_rolls_back_filesystem_and_db_on_failure(
+    ui_env: tuple[Settings, str, TestClient],
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    settings, prj_id, client = ui_env
+    db: Database = client.app.state.db
+    product_dir = Path(settings.paths.assets_dir) / "flownote"
+    media_yaml_path = product_dir / "media.yaml"
+
+    # 1. Validation failure after writing media.yaml + file -> 422, FS & DB rolled back
+    orig_brand = (product_dir / "brand.yaml").read_text(encoding="utf-8")
+    broken_brand = orig_brand.replace("logo_asset_ref: media_logo", "logo_asset_ref: missing_logo")
+    (product_dir / "brand.yaml").write_text(broken_brand, encoding="utf-8")
+
+    before_media_bytes = media_yaml_path.read_bytes()
+    before_ver_count = int(db.query_one("SELECT COUNT(*) AS c FROM asset_version")["c"])
+    before_evt_count = int(db.query_one("SELECT COUNT(*) AS c FROM event")["c"])
+    new_target = product_dir / "files" / "rollback_new_img.png"
+
+    try:
+        res_val_fail = client.post(
+            "/assets/upload",
+            data={
+                "project": "flownote",
+                "id": "rollback_new_img",
+                "kind": "image",
+                "license_status": "owned",
+            },
+            files={"file": ("rollback_new_img.png", MINIMAL_PNG, "image/png")},
+        )
+        assert res_val_fail.status_code == 422
+        assert media_yaml_path.read_bytes() == before_media_bytes
+        assert not new_target.exists()
+        assert int(db.query_one("SELECT COUNT(*) AS c FROM asset_version")["c"]) == before_ver_count
+        assert int(db.query_one("SELECT COUNT(*) AS c FROM event")["c"]) == before_evt_count
+    finally:
+        (product_dir / "brand.yaml").write_text(orig_brand, encoding="utf-8")
+
+    # 2. Mid-transaction DB/service failure on existing asset -> 500, FS & DB rolled back atomically
+    existing_asset = AssetRepo(db).get_by_key(prj_id, "media", "rec_quick_capture")
+    assert existing_asset is not None
+    existing_file = product_dir / "files" / "rec_quick_capture.mp4"
+    before_existing_bytes = existing_file.read_bytes()
+    before_media_bytes = media_yaml_path.read_bytes()
+
+    def boom(*args: Any, **kwargs: Any) -> Any:
+        raise RuntimeError("simulated mid-transaction failure")
+
+    monkeypatch.setattr("app.api.routes.assets.EventRecorder.record", boom)
+
+    res_tx_fail = client.post(
+        "/assets/upload",
+        data={
+            "project": "flownote",
+            "id": "rec_quick_capture",
+            "kind": "recording",
+            "license_status": "owned",
+            "tags": "should_rollback",
+        },
+        files={"file": ("rec_v2.mp4", b"NEW_CORRUPT_V2_BYTES", "video/mp4")},
+    )
+    assert res_tx_fail.status_code == 500
+    assert media_yaml_path.read_bytes() == before_media_bytes
+    assert existing_file.read_bytes() == before_existing_bytes
+    ver_row = db.query_one(
+        "SELECT MAX(version) AS v FROM asset_version WHERE asset_id = ?", (existing_asset["id"],)
+    )
+    assert int(ver_row["v"]) == 1
+    assert int(db.query_one("SELECT COUNT(*) AS c FROM asset_version")["c"]) == before_ver_count
+    assert int(db.query_one("SELECT COUNT(*) AS c FROM event")["c"]) == before_evt_count
+

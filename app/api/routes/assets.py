@@ -26,7 +26,7 @@ from app.api.deps import (
     save_upload_to_tempfile,
 )
 from app.assetlib.loader import import_library, load_library, validate_library
-from app.core.errors import AssetValidationError, PipelineError
+from app.core.errors import AssetValidationError, NotFoundError, PipelineError
 from app.core.events import EventRecorder, EventType
 from app.storage.repositories import AssetRepo, ProjectRepo
 
@@ -48,8 +48,10 @@ _LICENSE_STATUSES = ("owned", "licensed", "cc0", "unknown")
 def _select_product_dir(request: Request, project_param: str | None) -> Path | None:
     settings = get_settings(request)
     db = get_db(request)
-    target_name = (project_param or "").strip() or None
-    if target_name:
+    if project_param is not None:
+        target_name = project_param.strip()
+        if not target_name:
+            raise NotFoundError("project parameter must not be empty")
         proj_row = db.query_one(
             "SELECT * FROM project WHERE id = ? OR LOWER(name) = LOWER(?)",
             (target_name, target_name),
@@ -59,7 +61,12 @@ def _select_product_dir(request: Request, project_param: str | None) -> Path | N
         return resolve_project_dir(settings, target_name)
 
     first_proj = db.query_one("SELECT name FROM project ORDER BY created_at DESC LIMIT 1")
-    return resolve_project_dir(settings, str(first_proj["name"]) if first_proj else None)
+    if first_proj is not None:
+        try:
+            return resolve_project_dir(settings, str(first_proj["name"]))
+        except NotFoundError:
+            pass
+    return resolve_project_dir(settings, None)
 
 
 def _build_assets_context(
@@ -71,7 +78,11 @@ def _build_assets_context(
     settings = get_settings(request)
     db = get_db(request)
     product_dirs = list_product_dirs(settings)
-    product_dir = _select_product_dir(request, project_param)
+    product_dir: Path | None = None
+    try:
+        product_dir = _select_product_dir(request, project_param)
+    except NotFoundError as exc:
+        error_message = error_message or str(exc)
 
     library = None
     issues = []
@@ -146,7 +157,8 @@ def assets_page(
     project: str | None = Query(default=None),
 ) -> Response:
     ctx = _build_assets_context(request, project)
-    return render_template(request, "assets.html", ctx)
+    status_code = 404 if project is not None and ctx["product_dir"] is None else 200
+    return render_template(request, "assets.html", ctx, status_code=status_code)
 
 
 @router.post("/assets/upload")
@@ -166,7 +178,7 @@ async def upload_asset(
     lineage = get_lineage(request)
 
     asset_key = id.strip()
-    selected_project = project.strip() or None
+    selected_project: str | None = project.strip() if project.strip() else None
 
     def _err(msg: str, status_code: int = 422) -> Response:
         ctx = _build_assets_context(request, selected_project, error_message=msg)
@@ -184,10 +196,15 @@ async def upload_asset(
         await file.close()
         return _err(f"Unsupported license_status: {license_status!r}")
 
-    product_dir = _select_product_dir(request, selected_project)
+    try:
+        product_dir = _select_product_dir(request, selected_project)
+    except NotFoundError as exc:
+        await file.close()
+        return _err(str(exc), status_code=404)
+
     if product_dir is None:
         await file.close()
-        return _err("No product asset directory found")
+        return _err("No product asset directory found", status_code=404)
 
     max_bytes = int(settings.output.max_file_mb * 1024 * 1024)
     tmp_path: Path | None = None
@@ -261,47 +278,55 @@ async def upload_asset(
             if errors:
                 raise AssetValidationError("; ".join(f"{e.code}: {e.message}" for e in errors))
 
-            projects = ProjectRepo(db)
-            proj_row = db.query_one(
-                "SELECT * FROM project WHERE LOWER(name) = LOWER(?)",
-                (library.product.name,),
-            )
-            project_id = (
-                str(proj_row["id"])
-                if proj_row is not None
-                else projects.create(library.product.name, "asset:product:profile", "asset:brand:brand")
-            )
-            result = import_library(db, project_id, library, product_dir, blobs)
+            with db.transaction():
+                projects = ProjectRepo(db)
+                proj_row = db.query_one(
+                    "SELECT * FROM project WHERE LOWER(name) = LOWER(?)",
+                    (library.product.name,),
+                )
+                project_id = (
+                    str(proj_row["id"])
+                    if proj_row is not None
+                    else projects.create(
+                        library.product.name, "asset:product:profile", "asset:brand:brand"
+                    )
+                )
+                result = import_library(db, project_id, library, product_dir, blobs)
+                asset_row = AssetRepo(db).get_by_key(project_id, "media", asset_key)
+                if asset_row is None:
+                    raise NotFoundError(f"imported media asset not found: {asset_key}")
+                asset_db_id = str(asset_row["id"])
+                new_version = 1
+                changed = False
+                for e_kind, e_key, e_ver, e_changed in result.entries:
+                    if e_kind == "media" and e_key == asset_key:
+                        new_version = e_ver
+                        changed = e_changed
+                        break
+
+                EventRecorder(db, actor=settings.actor).record(
+                    EventType.ASSET_UPLOADED,
+                    actor=settings.actor,
+                    payload={
+                        "project_id": project_id,
+                        "asset_id": asset_db_id,
+                        "asset_key": asset_key,
+                        "kind": kind,
+                        "version": new_version,
+                        "changed": changed,
+                        "file_ref": rel_file_ref,
+                    },
+                )
+                if new_version > 1 and changed:
+                    lineage.cascade_stale_for_asset(asset_db_id, new_version, actor=settings.actor)
         except Exception as exc:
             _restore_files(media_yaml_path, media_yaml_backup, target_path, target_backup)
-            return _err(f"Asset import validation failed: {exc}")
-
-        asset_row = AssetRepo(db).get_by_key(project_id, "media", asset_key)
-        assert asset_row is not None
-        asset_db_id = str(asset_row["id"])
-        new_version = 1
-        changed = False
-        for e_kind, e_key, e_ver, e_changed in result.entries:
-            if e_kind == "media" and e_key == asset_key:
-                new_version = e_ver
-                changed = e_changed
-                break
-
-        EventRecorder(db, actor=settings.actor).record(
-            EventType.ASSET_UPLOADED,
-            actor=settings.actor,
-            payload={
-                "project_id": project_id,
-                "asset_id": asset_db_id,
-                "asset_key": asset_key,
-                "kind": kind,
-                "version": new_version,
-                "changed": changed,
-                "file_ref": rel_file_ref,
-            },
-        )
-        if new_version > 1 and changed:
-            lineage.cascade_stale_for_asset(asset_db_id, new_version, actor=settings.actor)
+            err_status = (
+                422
+                if isinstance(exc, (AssetValidationError, PipelineError, ValueError, yaml.YAMLError))
+                else 500
+            )
+            return _err(f"Asset import failed: {exc}", status_code=err_status)
 
     except UploadValidationError as exc:
         return _err(str(exc), status_code=exc.status_code)

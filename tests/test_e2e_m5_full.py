@@ -274,9 +274,8 @@ def test_e2e_m5_full_offline_loop_and_web_ui(
             assert frame_p.read_bytes().startswith(b"\x89PNG")
 
         # 7. S6 approve -> auto-advances S7 & S8 -> Run completed!
+        assert qc_report.overall != "fail", f"Expected mock QC not to fail: {qc_report.checks}"
         approve_data: dict[str, str] = {"note": "qc passed", "next": f"/runs/{run_id}/qc", "source": "qc"}
-        if qc_report.overall == "fail":
-            approve_data["force"] = "true"
         res_s6 = client.post(
             f"/runs/{run_id}/stages/S6/approve",
             data=approve_data,
